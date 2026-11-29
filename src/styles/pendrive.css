@@ -1,0 +1,60 @@
+/* Seção Pendrive no fluxo natural do documento (abaixo do texto) */
+.pendrive-section {
+  @apply w-full rounded-2xl border p-5 flex flex-col gap-4 shadow-sm;
+  background-color: var(--bg-card);
+  border-color: var(--border-color);
+}
+
+.pendrive-header {
+  @apply flex flex-wrap items-center justify-between gap-3;
+}
+
+.pendrive-title {
+  @apply flex items-center gap-2.5 text-base font-bold;
+  color: var(--text-primary);
+}
+
+.pendrive-banner {
+  @apply p-3 rounded-xl flex items-center gap-2.5 text-xs border font-medium;
+  background-color: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.25);
+  color: var(--accent-mint);
+}
+
+.pendrive-dropzone {
+  @apply border-2 border-dashed rounded-xl p-6 flex flex-col items-center justify-center gap-2 cursor-pointer transition-all text-center;
+  border-color: var(--border-color);
+  background-color: var(--bg-sidebar);
+}
+.pendrive-dropzone:hover,
+.pendrive-dropzone.dragover {
+  border-color: var(--accent-mint);
+  background-color: rgba(16, 185, 129, 0.05);
+}
+
+.attachment-list {
+  @apply flex flex-col gap-2;
+}
+
+.attachment-item {
+  @apply p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors;
+  background-color: var(--bg-sidebar);
+  border-color: var(--border-color);
+}
+.attachment-item:hover {
+  border-color: var(--text-muted);
+}
+
+.attachment-info {
+  @apply flex items-center gap-3 min-w-0 flex-1;
+}
+
+.attachment-name {
+  @apply text-sm font-medium truncate;
+  color: var(--text-primary);
+}
+
+.attachment-meta {
+  @apply text-xs flex items-center gap-2;
+  color: var(--text-muted);
+}

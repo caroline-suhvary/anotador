@@ -1,0 +1,54 @@
+.modal-overlay {
+  @apply fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50 backdrop-blur-sm;
+}
+
+.modal-card {
+  @apply w-full max-w-lg rounded-2xl border p-6 flex flex-col gap-5 shadow-2xl;
+  background-color: var(--bg-card);
+  border-color: var(--border-color);
+}
+
+.modal-header {
+  @apply flex items-center justify-between border-b pb-4;
+  border-color: var(--border-color);
+}
+
+.modal-title {
+  @apply text-lg font-bold flex items-center gap-2;
+  color: var(--text-primary);
+}
+
+.modal-body {
+  @apply flex flex-col gap-4 text-sm;
+  color: var(--text-secondary);
+}
+
+.modal-footer {
+  @apply flex items-center justify-end gap-3 pt-3 border-t;
+  border-color: var(--border-color);
+}
+
+/* Impressão limpa em PDF */
+@media print {
+  .sidebar,
+  .editor-header,
+  .editor-toolbar,
+  .pendrive-section,
+  .btn-icon,
+  .table-action-bar {
+    display: none !important;
+  }
+  body, .editor-layout, .editor-scroll-area, .editor-card {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  .editor-body-rich, .editor-body-txt {
+    color: #000000 !important;
+    font-size: 12pt !important;
+  }
+}

@@ -1,0 +1,127 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg-page: #0b1120;
+    --bg-sidebar: #0f172a;
+    --bg-card: #1e293b;
+    --bg-card-hover: #334155;
+    --border-color: #334155;
+    --border-focus: #10b981;
+    --text-primary: #f8fafc;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --accent-mint: #10b981;
+    --accent-mint-hover: #059669;
+    --danger-red: #ef4444;
+    --highlight-color: rgba(16, 185, 129, 0.35);
+  }
+
+  body.light-theme {
+    --bg-page: #f8fafc;
+    --bg-sidebar: #f1f5f9;
+    --bg-card: #ffffff;
+    --bg-card-hover: #e2e8f0;
+    --border-color: #cbd5e1;
+    --border-focus: #059669;
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #94a3b8;
+    --accent-mint: #059669;
+    --accent-mint-hover: #047857;
+    --danger-red: #dc2626;
+    --highlight-color: rgba(250, 204, 21, 0.4);
+  }
+}
+
+body {
+  @apply font-sans antialiased text-sm overflow-hidden select-none m-0 p-0;
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+}
+
+/* Scrollbar estilizada */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+.btn-icon {
+  @apply p-2 rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center shrink-0 border border-transparent;
+  color: var(--text-secondary);
+}
+.btn-icon:hover {
+  background-color: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+.btn-icon.active {
+  background-color: var(--bg-card-hover);
+  color: var(--accent-mint);
+  border-color: var(--accent-mint);
+}
+
+.btn-primary {
+  @apply font-semibold py-2 px-4 rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm;
+  background-color: var(--accent-mint);
+  color: #022c22;
+}
+.btn-primary:hover {
+  background-color: var(--accent-mint-hover);
+  color: #ffffff;
+}
+
+.btn-secondary {
+  @apply font-medium py-2 px-3 rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all border text-xs;
+  background-color: var(--bg-card);
+  border-color: var(--border-color);
+  color: var(--text-secondary);
+}
+.btn-secondary:hover {
+  background-color: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.btn-danger {
+  @apply font-medium p-2 rounded-xl flex items-center justify-center cursor-pointer transition-colors border;
+  border-color: var(--border-color);
+  color: var(--danger-red);
+}
+.btn-danger:hover {
+  background-color: rgba(239, 68, 68, 0.15);
+  border-color: var(--danger-red);
+}
+
+/* Badge tags */
+.badge-tag {
+  @apply text-xs font-medium px-2.5 py-1 rounded-full inline-flex items-center gap-1 font-mono;
+  background-color: rgba(16, 185, 129, 0.15);
+  color: var(--accent-mint);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.badge-tag-orange {
+  @apply text-xs font-medium px-2.5 py-1 rounded-full inline-flex items-center gap-1 font-mono;
+  background-color: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+/* Notificações toast */
+.toast-notice {
+  @apply fixed bottom-6 right-6 py-3 px-5 rounded-xl shadow-xl z-50 text-sm font-medium transition-all duration-300 flex items-center gap-3 border;
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+  border-color: var(--accent-mint);
+}

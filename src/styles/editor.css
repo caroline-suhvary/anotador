@@ -1,0 +1,154 @@
+/* Layout Principal do Editor */
+.editor-layout {
+  @apply flex-1 flex flex-col h-full overflow-hidden;
+  background-color: var(--bg-page);
+}
+
+.editor-header {
+  @apply p-4 border-b flex flex-wrap items-center justify-between gap-3 shrink-0;
+  border-color: var(--border-color);
+  background-color: var(--bg-sidebar);
+}
+
+.note-title-input {
+  @apply text-xl font-bold bg-transparent outline-none flex-1 min-w-[200px];
+  color: var(--text-primary);
+}
+
+/* Área de Rolagem do Conteúdo */
+.editor-scroll-area {
+  @apply flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 flex flex-col gap-6;
+}
+
+/* Card com borda nítida ao redor da área de texto */
+.editor-card {
+  @apply w-full rounded-2xl border flex flex-col shadow-sm transition-all;
+  background-color: var(--bg-card);
+  border-color: var(--border-color);
+}
+.editor-card:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+
+/* Barra de Ferramentas - Apenas Ícones sem texto sobreposto */
+.editor-toolbar {
+  @apply p-2 border-b flex flex-wrap items-center gap-1 rounded-t-2xl;
+  background-color: var(--bg-sidebar);
+  border-color: var(--border-color);
+}
+
+.toolbar-separator {
+  @apply w-px h-5 mx-1;
+  background-color: var(--border-color);
+}
+
+.toolbar-select {
+  @apply text-xs font-medium py-1.5 px-2 rounded-lg outline-none cursor-pointer border;
+  background-color: var(--bg-card);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+/* Área de Escrita */
+.editor-body-rich {
+  @apply w-full min-h-[360px] p-5 outline-none text-base leading-relaxed;
+  color: var(--text-primary);
+  user-select: text;
+}
+
+.editor-body-rich[contenteditable]:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  pointer-events: none;
+  display: block;
+}
+
+.editor-body-txt {
+  @apply w-full min-h-[360px] p-5 outline-none font-mono text-sm leading-relaxed bg-transparent resize-y;
+  color: var(--text-primary);
+  border: none;
+}
+
+/* Estilos de Elementos no Rich Text */
+.editor-body-rich h1 {
+  @apply text-2xl font-bold my-3;
+  color: var(--text-primary);
+}
+.editor-body-rich h2 {
+  @apply text-xl font-semibold my-2.5;
+  color: var(--text-primary);
+}
+.editor-body-rich h3 {
+  @apply text-lg font-medium my-2;
+  color: var(--text-primary);
+}
+.editor-body-rich ul {
+  @apply list-disc list-inside my-2 pl-2 space-y-1;
+}
+.editor-body-rich ol {
+  @apply list-decimal list-inside my-2 pl-2 space-y-1;
+}
+.editor-body-rich blockquote {
+  @apply border-l-4 pl-3 italic my-2;
+  border-color: var(--accent-mint);
+  color: var(--text-secondary);
+}
+.editor-body-rich mark,
+.editor-body-rich .highlight {
+  background-color: var(--highlight-color);
+  color: inherit;
+  padding: 0.1em 0.3em;
+  border-radius: 0.2em;
+}
+
+/* Tabelas e Controles de Tabela */
+.table-wrapper {
+  @apply overflow-x-auto my-4 border rounded-xl p-2;
+  background-color: var(--bg-page);
+  border-color: var(--border-color);
+}
+
+.editor-table {
+  @apply w-full border-collapse text-sm;
+}
+.editor-table th,
+.editor-table td {
+  @apply border p-2.5 text-left min-w-[120px];
+  border-color: var(--border-color);
+}
+.editor-table th {
+  @apply font-semibold;
+  background-color: var(--bg-sidebar);
+  color: var(--accent-mint);
+}
+
+.table-action-bar {
+  @apply flex items-center gap-1.5 p-2 rounded-lg mb-2 text-xs border;
+  background-color: var(--bg-card);
+  border-color: var(--border-color);
+}
+.table-action-btn {
+  @apply px-2.5 py-1 rounded-md text-xs cursor-pointer font-medium border transition-colors;
+  background-color: var(--bg-sidebar);
+  border-color: var(--border-color);
+  color: var(--text-secondary);
+}
+.table-action-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-mint);
+}
+
+
+/* Botão de Autenticação no Topo */
+.btn-auth {
+  @apply inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all duration-200 cursor-pointer shadow-sm shrink-0;
+  background-color: var(--bg-card);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+.btn-auth:hover {
+  border-color: var(--accent-mint);
+  background-color: var(--bg-hover);
+  color: var(--accent-mint);
+}

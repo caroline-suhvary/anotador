@@ -1,0 +1,84 @@
+.sidebar {
+  @apply w-80 flex flex-col h-full shrink-0 transition-transform duration-300 z-40 fixed lg:static left-0 top-0;
+  background-color: var(--bg-sidebar);
+  border-right: 1px solid var(--border-color);
+}
+
+.sidebar-header {
+  @apply p-4 flex items-center justify-between border-b;
+  border-color: var(--border-color);
+}
+
+.sidebar-search-box {
+  @apply p-4 border-b;
+  border-color: var(--border-color);
+}
+
+.search-input {
+  @apply w-full px-3.5 py-2 rounded-xl text-sm outline-none transition-all;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+}
+.search-input:focus {
+  border-color: var(--accent-mint);
+}
+
+.note-list-container {
+  @apply flex-1 overflow-y-auto p-3 flex flex-col gap-1.5;
+}
+
+.note-item {
+  @apply p-3.5 rounded-xl cursor-pointer transition-all border flex flex-col gap-1.5 text-left;
+  background-color: transparent;
+  border-color: transparent;
+}
+.note-item:hover {
+  background-color: var(--bg-card-hover);
+}
+.note-item.active {
+  background-color: var(--bg-card);
+  border-color: var(--accent-mint);
+}
+
+.note-item-title {
+  @apply font-medium text-sm truncate;
+  color: var(--text-primary);
+}
+
+.note-item-preview {
+  @apply text-xs truncate;
+  color: var(--text-muted);
+}
+
+.note-item-footer {
+  @apply flex items-center justify-between text-xs pt-1;
+  color: var(--text-secondary);
+}
+
+.sidebar-footer {
+  @apply p-4 border-t flex flex-col gap-3;
+  border-color: var(--border-color);
+  background-color: var(--bg-sidebar);
+}
+
+.visitor-meter-bar {
+  @apply w-full h-1.5 rounded-full overflow-hidden;
+  background-color: var(--border-color);
+}
+.visitor-meter-fill {
+  @apply h-full transition-all;
+  background-color: var(--accent-mint);
+}
+
+.sidebar-backdrop {
+  @apply fixed inset-0 bg-black/60 z-30 lg:hidden;
+}
+
+
+.note-expiring-alert {
+  @apply text-xs font-semibold px-2 py-1 rounded-lg flex items-center gap-1.5 my-0.5;
+  background-color: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
