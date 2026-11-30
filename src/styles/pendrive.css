@@ -36,25 +36,61 @@
   @apply flex flex-col gap-2;
 }
 
-.attachment-item {
+/* Card do anexo no Pendrive - linha única com distribuição de espaço */
+.att-card {
   @apply p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors;
   background-color: var(--bg-sidebar);
   border-color: var(--border-color);
 }
-.attachment-item:hover {
+.att-card:hover {
   border-color: var(--text-muted);
 }
 
-.attachment-info {
+.att-left {
   @apply flex items-center gap-3 min-w-0 flex-1;
 }
 
-.attachment-name {
+.att-icon {
+  @apply p-2 rounded-lg flex items-center justify-center shrink-0;
+  background-color: rgba(16, 185, 129, 0.1);
+}
+
+.att-info {
+  @apply flex flex-col min-w-0 flex-1 justify-center;
+}
+
+.att-name {
   @apply text-sm font-medium truncate;
   color: var(--text-primary);
 }
 
-.attachment-meta {
-  @apply text-xs flex items-center gap-2;
+.att-meta {
+  @apply text-xs flex flex-wrap items-center gap-2 mt-0.5;
   color: var(--text-muted);
+}
+
+.att-actions {
+  @apply flex items-center gap-2 shrink-0;
+}
+
+.badge-pendrive {
+  @apply px-2 py-0.5 rounded text-[11px] font-medium;
+}
+.badge-days {
+  background-color: rgba(16, 185, 129, 0.15);
+  color: var(--accent-mint);
+}
+.badge-critical {
+  background-color: rgba(239, 68, 68, 0.15);
+  color: var(--danger-red);
+}
+.badge-expired {
+  background-color: rgba(100, 116, 139, 0.2);
+  color: var(--text-muted);
+}
+
+.empty-pendrive {
+  @apply p-6 text-center border rounded-xl;
+  border-color: var(--border-color);
+  background-color: var(--bg-sidebar);
 }

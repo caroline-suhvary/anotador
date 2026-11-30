@@ -15,14 +15,22 @@ export class AwsService {
     this.region = process.env.AWS_REGION || 'us-east-2';
     this.bucketName = process.env.S3_BUCKET_NAME || 'anotador-storage-default';
 
-    const credentials = {
-      accessKeyId: process.env.AWS_ACCESS_KEY_ID || '',
-      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || '',
-    };
+    // No AWS Lambda, a função assume a IAM Role automaticamente via credenciais temporárias.
+    // Para testes locais fora do Lambda, utiliza as chaves definidas no .env se existirem.
+    const isLambda = !!process.env.AWS_LAMBDA_FUNCTION_NAME;
+    let credentials: any = undefined;
+
+    if (!isLambda && process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
+      credentials = {
+        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+        ...(process.env.AWS_SESSION_TOKEN ? { sessionToken: process.env.AWS_SESSION_TOKEN } : {}),
+      };
+    }
 
     const ddbClient = new DynamoDBClient({
       region: this.region,
-      credentials: credentials.accessKeyId ? credentials : undefined,
+      ...(credentials ? { credentials } : {}),
     });
 
     this.dynamoDocClient = DynamoDBDocumentClient.from(ddbClient, {
@@ -31,9 +39,9 @@ export class AwsService {
 
     this.s3Client = new S3Client({
       region: this.region,
-      credentials: credentials.accessKeyId ? credentials : undefined,
+      ...(credentials ? { credentials } : {}),
     });
 
-    this.logger.log(`AWS Service inicializado para a região: ${this.region}`);
+    this.logger.log(`AWS Service inicializado para a região: ${this.region} (modo: ${isLambda ? 'Lambda Role' : 'Local Keys'})`);
   }
 }
