@@ -5,7 +5,9 @@ export interface AttachmentItem {
   name: string;
   size: number;
   type: string;
-  dataUrl: string;
+  dataUrl?: string;
+  fileKey?: string;
+  downloadUrl?: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -24,4 +26,13 @@ export interface ShareData {
   title: string;
   expiresAt: number;
   shareUrl: string;
+}
+
+export interface UserSession {
+  id?: string;
+  name: string;
+  email: string;
+  quotaBytes?: number;
+  usedStorageBytes?: number;
+  isOwner: boolean;
 }

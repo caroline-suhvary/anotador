@@ -4,6 +4,7 @@ import './styles/editor.css';
 import './styles/pendrive.css';
 import './styles/modal.css';
 import { NoteItem, AttachmentItem, NoteFormat } from './types';
+import { api } from './api';
 
 // ==========================================
 // ESTADO GLOBAL DA APLICAÇÃO
@@ -29,8 +30,8 @@ function getInitialNotes(): NoteItem[] {
       title: 'Boas-vindas ao Anotador',
       format: 'rich',
       content: `<h1>Bem-vinda ao seu novo espaço de anotações!</h1>
-<p>O <strong>Anotador</strong> foi construído sob medida com <em>TypeScript</em> e <em>Tailwind CSS</em> para oferecer máxima rapidez e simplicidade no seu dia a dia.</p>
-<p>Aqui você pode formatar textos enriquecidos, inserir <mark>destaques com marca-texto</mark>, criar tópicos e adicionar tabelas organizadas.</p>
+<p>O <strong>Anotador</strong> é um bloco de notas direto e sem distrações projetado para o dia a dia. Permite criar e alternar entre anotações em texto simples (.txt) ou texto enriquecido (com formatação, destaques em marca-texto e tabelas), além de contar com a função <strong>Pendrive</strong> integrada logo abaixo do editor para transferência rápida e temporária de arquivos de qualquer formato entre celular, tablet e computador.</p>
+<p>Na parte técnica, a aplicação conta com frontend em <strong>TypeScript</strong> com CSS modularizado e backend em <strong>NestJS</strong>. A infraestrutura em nuvem utiliza serviços gerenciados da <strong>AWS</strong>: <strong>Amazon S3</strong> para guarda e transferência temporária de anexos com expiração programada de até 30 dias, e <strong>Amazon DynamoDB</strong> para armazenamento rápido NoSQL de anotações e compartilhamento temporário por links seguros com autodestruição em 24 horas.</p>
 <div class="table-wrapper">
   <table class="editor-table">
     <thead>
@@ -85,6 +86,25 @@ function getInitialNotes(): NoteItem[] {
 // ==========================================
 // PERSISTÊNCIA & STORAGE LOCAL
 // ==========================================
+let syncTimer: any = null;
+
+function syncCurrentNoteToCloud(note: NoteItem) {
+  if (!api.isLoggedIn()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(async () => {
+    try {
+      await api.updateNote(note.id, {
+        title: note.title,
+        content: note.content,
+        format: note.format,
+        attachments: note.attachments,
+      });
+    } catch (err) {
+      console.error('Erro ao salvar no DynamoDB:', err);
+    }
+  }, 400);
+}
+
 function loadNotes(): NoteItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -102,10 +122,15 @@ function loadNotes(): NoteItem[] {
 
 function saveNotes(updatedNotes: NoteItem[]) {
   notes = updatedNotes;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
-  } catch (e) {
-    showToast('⚠️ Limite de armazenamento local atingido!');
+  if (!api.isLoggedIn()) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
+    } catch (e) {
+      showToast('⚠️ Limite de armazenamento local atingido!');
+    }
+  } else if (currentNoteId) {
+    const current = notes.find((n) => n.id === currentNoteId);
+    if (current) syncCurrentNoteToCloud(current);
   }
   renderSidebar();
   updateAuthHeaderBtn();
@@ -257,20 +282,49 @@ function renderSidebar(searchQuery: string = '') {
 }
 
 function updateStorageMeter() {
-  const used = calculateTotalBytes();
+  const meterLabel = document.getElementById('storage-meter-label');
   const meterText = document.getElementById('storage-meter-text');
   const meterFill = document.getElementById('storage-meter-fill');
+  const statusInfo = document.getElementById('storage-status-info');
+  const statusDot = document.getElementById('storage-status-dot');
+  const statusText = document.getElementById('storage-status-text');
+
   if (!meterText || !meterFill) return;
 
-  const usedMB = (used / (1024 * 1024)).toFixed(1);
-  const percent = Math.min(100, Math.round((used / MAX_VISITOR_BYTES) * 100));
+  const session = api.getUserSession();
+  if (session && api.isLoggedIn()) {
+    const quota = session.quotaBytes || (session.isOwner ? 1024 * 1024 * 1024 : 10 * 1024 * 1024);
+    let totalBytes = 0;
+    notes.forEach((n) => {
+      (n.attachments || []).forEach((att) => {
+        totalBytes += att.size || 0;
+      });
+    });
+    const quotaMB = Math.round(quota / (1024 * 1024));
+    const usedMB = (totalBytes / (1024 * 1024)).toFixed(1);
+    const percent = Math.min(100, Math.round((totalBytes / quota) * 100));
 
-  meterText.textContent = `${usedMB} MB / 10 MB`;
-  meterFill.style.width = `${percent}%`;
-  if (percent > 85) {
-    meterFill.style.backgroundColor = 'var(--danger-red)';
+    if (meterLabel) meterLabel.textContent = 'Armazenamento do Pendrive';
+    meterText.textContent = `${usedMB} MB / ${quotaMB} MB`;
+    meterFill.style.width = `${percent}%`;
+    meterFill.style.backgroundColor = percent > 85 ? 'var(--danger-red)' : 'var(--accent-mint)';
+
+    if (statusText) statusText.textContent = 'Sincronizado na Nuvem';
+    if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+    if (statusInfo) statusInfo.setAttribute('title', 'Suas anotações e arquivos do Pendrive estão seguros e sincronizados na nuvem AWS (DynamoDB e S3).');
   } else {
-    meterFill.style.backgroundColor = 'var(--accent-mint)';
+    const used = calculateTotalBytes();
+    const usedMB = (used / (1024 * 1024)).toFixed(1);
+    const percent = Math.min(100, Math.round((used / MAX_VISITOR_BYTES) * 100));
+
+    if (meterLabel) meterLabel.textContent = 'Pendrive Local';
+    meterText.textContent = `${usedMB} MB / 10 MB`;
+    meterFill.style.width = `${percent}%`;
+    meterFill.style.backgroundColor = percent > 85 ? 'var(--danger-red)' : 'var(--accent-mint)';
+
+    if (statusText) statusText.textContent = 'Salvo no navegador (sem nuvem)';
+    if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-amber-400';
+    if (statusInfo) statusInfo.setAttribute('title', 'Anotações e arquivos ficam salvos apenas na memória local deste navegador (localStorage). Para sincronizar na nuvem e acessar em outros aparelhos, faça login.');
   }
 }
 
@@ -307,11 +361,11 @@ function renderEditor(note: NoteItem) {
           value="${escapeHtml(note.title)}" 
           placeholder="Título da anotação..." 
         />
-        <button id="btn-auth-header" class="btn-auth" title="Entrar ou cadastrar conta">
+        <button id="btn-auth-header" class="btn-auth" title="${api.isLoggedIn() ? 'Gerenciar minha conta' : 'Entrar ou cadastrar conta'}">
           <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
           </svg>
-          <span id="auth-btn-label">Entrar / Cadastrar</span>
+          <span id="auth-btn-label">${api.isLoggedIn() ? 'Minha Conta' : 'Entrar / Cadastrar'}</span>
         </button>
       </div>
 
@@ -409,16 +463,16 @@ function renderEditor(note: NoteItem) {
         </div>
 
         <!-- Zona de Upload de Arquivos -->
-        <div id="pendrive-dropzone" class="pendrive-dropzone">
+        <div id="pendrive-dropzone" class="pendrive-dropzone cursor-pointer">
           <input type="file" id="pendrive-file-input" class="hidden" multiple />
-          <svg class="w-8 h-8 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg class="w-8 h-8 text-emerald-400 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
           </svg>
-          <div class="text-sm font-medium" style="color: var(--text-primary)">
-            Arraste seus arquivos para cá ou <span class="text-emerald-400 underline">clique para anexar</span>
+          <div class="text-sm font-medium pointer-events-none" style="color: var(--text-primary)">
+            Arraste seus arquivos para cá ou <span id="btn-select-files" class="text-emerald-400 underline font-semibold pointer-events-auto">clique para anexar</span>
           </div>
-          <div class="text-xs" style="color: var(--text-muted)">
-            Envie documentos, fotos, zips, PDFs (limite total de 10 MB no modo visitante)
+          <div class="text-xs pointer-events-none" style="color: var(--text-muted)">
+            Envie documentos, fotos, zips, PDFs (qualquer formato)
           </div>
         </div>
 
@@ -525,39 +579,56 @@ function renderRichToolbar(): string {
 function renderAttachmentList(attachments: AttachmentItem[]): string {
   if (!attachments || attachments.length === 0) {
     return `
-      <div class="p-4 text-center text-xs" style="color: var(--text-muted)">
-        Nenhum arquivo anexado nesta nota ainda.
+      <div class="empty-pendrive">
+        <svg class="w-8 h-8 mx-auto text-slate-600 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+        </svg>
+        <p class="text-xs text-slate-400">Nenhum arquivo no Pendrive desta anotação.</p>
+        <p class="text-[11px] text-slate-500 mt-1">Arraste e solte arquivos aqui ou clique no botão acima para transferir.</p>
       </div>
     `;
   }
 
   const now = Date.now();
+
   return attachments.map(att => {
-    const daysLeft = Math.max(0, Math.ceil((att.expiresAt - now) / (1000 * 60 * 60 * 24)));
+    const remainingMs = att.expiresAt - now;
+    const remainingDays = Math.ceil(remainingMs / (1000 * 60 * 60 * 24));
     const sizeKB = (att.size / 1024).toFixed(1);
+    const isCritical = remainingDays <= 7;
+    const isS3 = !!att.fileKey;
+
+    let badgeClass = 'badge-days';
+    let badgeText = `${remainingDays}d restantes`;
+
+    if (remainingDays <= 0) {
+      badgeClass = 'badge-expired';
+      badgeText = 'Expirado';
+    } else if (isCritical) {
+      badgeClass = 'badge-critical';
+      badgeText = `Expira em ${remainingDays}d!`;
+    }
 
     return `
-      <div class="attachment-item" data-att-id="${att.id}">
-        <div class="attachment-info">
-          <svg class="w-5 h-5 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+      <div class="att-card ${isCritical ? 'border-red-500/30' : ''}" data-id="${att.id}">
+        <div class="att-icon">
+          <svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
           </svg>
-          <div class="min-w-0">
-            <div class="attachment-name">${escapeHtml(att.name)}</div>
-            <div class="attachment-meta">
-              <span>${sizeKB} KB</span>
-              <span>•</span>
-              <span class="text-emerald-400 font-mono">Expira em ${daysLeft} dias</span>
-            </div>
+        </div>
+        <div class="att-info flex-1 min-w-0">
+          <div class="att-name truncate" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</div>
+          <div class="att-meta">
+            <span>${sizeKB} KB</span>
+            <span class="badge-pendrive ${badgeClass}">${badgeText}</span>
+            <span class="text-[10px] text-slate-500">${isS3 ? '☁️ S3 AWS' : '💾 Local'}</span>
           </div>
         </div>
-
-        <div class="flex items-center gap-2">
-          <button class="btn-secondary btn-download-att" data-id="${att.id}" title="Baixar arquivo">
+        <div class="att-actions">
+          <button class="btn-icon btn-dl-att" data-id="${att.id}" title="Baixar arquivo">
             <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
             </svg>
-            <span>Baixar</span>
           </button>
           <button class="btn-danger btn-del-att" data-id="${att.id}" title="Excluir anexo">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -569,7 +640,6 @@ function renderAttachmentList(attachments: AttachmentItem[]): string {
     `;
   }).join('');
 }
-
 // ==========================================
 // EVENTOS DO EDITOR E FERRAMENTAS
 // ==========================================
@@ -577,32 +647,20 @@ function renderAttachmentList(attachments: AttachmentItem[]): string {
 // ==========================================
 // AUTENTICAÇÃO E MODAL DE LOGIN / CADASTRO
 // ==========================================
-const USER_SESSION_KEY = 'anotador_user_session';
-
-interface UserSession {
-  email: string;
-  name: string;
-  isOwner: boolean;
-}
-
-function getUserSession(): UserSession | null {
-  try {
-    const raw = localStorage.getItem(USER_SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
 function updateAuthHeaderBtn() {
   const btnLabel = document.getElementById('auth-btn-label');
   const btn = document.getElementById('btn-auth-header');
   if (!btnLabel || !btn) return;
 
-  const session = getUserSession();
-  if (session) {
-    btnLabel.textContent = session.isOwner ? `⭐ ${session.name} (1 GB)` : `👤 ${session.name}`;
-    btn.setAttribute('title', `Conectada como ${session.email}. Clique para gerenciar.`);
+  btn.onclick = (e) => {
+    e.preventDefault();
+    openAuthModal();
+  };
+
+  const session = api.getUserSession();
+  if (session && api.isLoggedIn()) {
+    btnLabel.textContent = 'Minha Conta';
+    btn.setAttribute('title', `Conectada como ${session.email}. Clique para gerenciar sua conta.`);
   } else {
     btnLabel.textContent = 'Entrar / Cadastrar';
     btn.setAttribute('title', 'Fazer login ou criar conta no Anotador');
@@ -613,12 +671,13 @@ function openAuthModal() {
   const existing = document.getElementById('auth-modal');
   if (existing) existing.remove();
 
-  const session = getUserSession();
+  const session = api.getUserSession();
   const modal = document.createElement('div');
   modal.id = 'auth-modal';
   modal.className = 'modal-overlay';
 
-  if (session) {
+  if (session && api.isLoggedIn()) {
+    const quotaMB = Math.round((session.quotaBytes || (session.isOwner ? 1024 * 1024 * 1024 : 10 * 1024 * 1024)) / (1024 * 1024));
     modal.innerHTML = `
       <div class="modal-card max-w-md">
         <div class="modal-header">
@@ -626,233 +685,202 @@ function openAuthModal() {
             <svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
-            <span>Conta Conectada</span>
+            <span>Minha Conta</span>
           </div>
           <button id="btn-close-auth-modal" class="btn-icon">✕</button>
         </div>
-
-        <div class="modal-body">
-          <div class="p-4 rounded-xl border flex flex-col gap-2" style="background-color: var(--bg-sidebar); border-color: var(--border-color);">
-            <div class="text-xs uppercase tracking-wider font-semibold" style="color: var(--text-muted)">Usuário Atual</div>
-            <div class="text-sm font-bold" style="color: var(--text-primary)">${escapeHtml(session.email)}</div>
-            <div class="flex items-center gap-2 mt-1">
-              <span class="${session.isOwner ? 'badge-tag' : 'badge-tag-orange'}">
-                ${session.isOwner ? '👑 Proprietária (Cota 1 GB)' : 'Conta Padrão (10 MB)'}
-              </span>
-              <span class="text-xs text-emerald-400">● Nuvem Ativa</span>
+        <div class="modal-body space-y-4">
+          <div class="p-4 bg-slate-900/60 rounded-xl border border-slate-700/60 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-slate-400">Nome</span>
+              <span class="text-sm font-semibold text-white">${escapeHtml(session.name)}</span>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-slate-400">E-mail</span>
+              <span class="text-sm text-slate-200">${escapeHtml(session.email)}</span>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-slate-400">Armazenamento do Pendrive</span>
+              <span class="text-xs font-semibold text-emerald-400 font-mono">${quotaMB} MB</span>
             </div>
           </div>
-
-          <div class="text-xs space-y-1.5" style="color: var(--text-secondary)">
-            <p>• Suas notas e anexos são mantidos em segurança na nuvem por <strong>30 dias</strong>.</p>
-            <p>• Integração com backend NestJS e banco DynamoDB/S3 pronta para conexão.</p>
-          </div>
+          <p class="text-xs text-slate-400 leading-relaxed">
+            Suas anotações estão sincronizadas e os arquivos do Pendrive ficam disponíveis para download por até <strong>30 dias</strong>.
+          </p>
         </div>
-
         <div class="modal-footer justify-between">
-          <button id="btn-logout" class="btn-danger flex items-center gap-1.5">
+          <button id="btn-logout-account" class="btn-danger flex items-center gap-1.5 text-xs">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
             </svg>
-            <span>Sair da Conta</span>
+            Sair da Conta
           </button>
-          <button id="btn-close-auth-btn" class="btn-secondary">Fechar</button>
+          <button id="btn-close-session-modal" class="btn-secondary">Fechar</button>
         </div>
       </div>
     `;
-  } else {
-    modal.innerHTML = `
-      <div class="modal-card max-w-md">
-        <div class="modal-header">
-          <div class="modal-title">
-            <svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
-            </svg>
-            <span>Acessar o Anotador</span>
-          </div>
-          <button id="btn-close-auth-modal" class="btn-icon">✕</button>
-        </div>
 
-        <div class="modal-body">
-          <!-- Abas Entrar / Cadastrar -->
-          <div class="flex rounded-xl p-1 border gap-1" style="background-color: var(--bg-sidebar); border-color: var(--border-color);">
-            <button id="tab-login" class="flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-              Entrar
-            </button>
-            <button id="tab-register" class="flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white">
-              Cadastrar
-            </button>
-          </div>
+    document.body.appendChild(modal);
+    const closeModal = () => modal.remove();
+    document.getElementById('btn-close-auth-modal')?.addEventListener('click', closeModal);
+    document.getElementById('btn-close-session-modal')?.addEventListener('click', closeModal);
+    modal.onclick = (e) => { if (e.target === modal) closeModal(); };
 
-          <form id="auth-form" class="flex flex-col gap-3">
-            <div>
-              <label class="block text-xs font-medium mb-1" style="color: var(--text-secondary)">E-mail</label>
-              <input 
-                id="auth-email" 
-                type="email" 
-                required 
-                class="search-input w-full" 
-                placeholder="seu@email.com" 
-                value="" 
-              />
-            </div>
-
-            <div>
-              <label class="block text-xs font-medium mb-1" style="color: var(--text-secondary)">Senha</label>
-              <input 
-                id="auth-password" 
-                type="password" 
-                required 
-                minlength="6"
-                class="search-input w-full" 
-                placeholder="••••••••" 
-              />
-            </div>
-
-            <div id="auth-confirm-group" class="hidden">
-              <label class="block text-xs font-medium mb-1" style="color: var(--text-secondary)">Confirmar Senha</label>
-              <input 
-                id="auth-password-confirm" 
-                type="password" 
-                class="search-input w-full" 
-                placeholder="••••••••" 
-              />
-            </div>
-
-            <button type="submit" id="auth-submit-btn" class="btn-primary w-full justify-center mt-1">
-              Entrar na Conta
-            </button>
-          </form>
-
-          <!-- Separador -->
-          <div class="flex items-center gap-3 my-1">
-            <div class="h-px flex-1" style="background-color: var(--border-color)"></div>
-            <span class="text-xs" style="color: var(--text-muted)">ou</span>
-            <div class="h-px flex-1" style="background-color: var(--border-color)"></div>
-          </div>
-
-          <button id="btn-google-auth" class="btn-secondary w-full justify-center flex items-center gap-2">
-            <svg class="w-4 h-4" viewBox="0 0 24 24">
-              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
-              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
-            </svg>
-            <span>Continuar com Google</span>
-          </button>
-
-          <!-- Aviso de Cotas e Regras -->
-          <div class="p-3 rounded-xl border text-xs space-y-1 mt-1" style="background-color: var(--bg-sidebar); border-color: var(--border-color); color: var(--text-muted)">
-            <p class="font-medium text-slate-300">💡 Informações de Acesso:</p>
-            <p>• Visitantes têm 10 MB salvos localmente no navegador.</p>
-            <p>• Usuários com conta têm persistência de arquivos na nuvem por 30 dias.</p>
-            <p>• A proprietária (<span class="text-emerald-400 font-mono">carolaraujorocha@yahoo.com.br</span>) possui <strong>1 GB de cota</strong>.</p>
-          </div>
-        </div>
-      </div>
-    `;
+    document.getElementById('btn-logout-account')?.addEventListener('click', () => {
+      api.clearSession();
+      closeModal();
+      notes = loadNotes();
+      currentNoteId = notes.length > 0 ? notes[0].id : null;
+      renderSidebar();
+      updateAuthHeaderBtn();
+      updateStorageMeter();
+      if (currentNoteId) selectNote(currentNoteId);
+      showToast('Você saiu da sua conta.');
+    });
+    return;
   }
+
+  // Se não estiver logado
+  modal.innerHTML = `
+    <div class="modal-card max-w-md">
+      <div class="modal-header">
+        <div class="modal-title">
+          <svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
+          </svg>
+          <span id="auth-modal-title">Entrar no Anotador</span>
+        </div>
+        <button id="btn-close-auth-modal" class="btn-icon">✕</button>
+      </div>
+
+      <div class="modal-body space-y-4">
+        <div class="flex bg-slate-900/80 p-1 rounded-xl border border-slate-700/60">
+          <button id="tab-login" class="flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+            Já tenho conta
+          </button>
+          <button id="tab-register" class="flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white">
+            Criar conta
+          </button>
+        </div>
+
+        <div id="auth-error-box" class="hidden p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs"></div>
+
+        <form id="auth-form" class="space-y-3">
+          <div id="field-name-group" class="hidden space-y-1">
+            <label class="block text-xs font-medium text-slate-300">Seu Nome</label>
+            <input type="text" id="auth-name" placeholder="Ex: Caroline Rocha" class="w-full px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:border-emerald-500" />
+          </div>
+
+          <div class="space-y-1">
+            <label class="block text-xs font-medium text-slate-300">E-mail</label>
+            <input type="email" id="auth-email" required placeholder="seuemail@exemplo.com" class="w-full px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:border-emerald-500" />
+          </div>
+
+          <div class="space-y-1">
+            <label class="block text-xs font-medium text-slate-300">Senha</label>
+            <input type="password" id="auth-password" required minlength="6" placeholder="Mínimo 6 caracteres" class="w-full px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:border-emerald-500" />
+          </div>
+
+          <button type="submit" id="auth-submit-btn" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-all shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2">
+            Entrar
+          </button>
+        </form>
+
+        <p class="text-[11px] text-slate-400 text-center leading-relaxed">
+          Ao entrar, suas anotações e arquivos do Pendrive são salvos na nuvem <strong>AWS (DynamoDB e S3)</strong> com links de compartilhamento válidos por 24h.
+        </p>
+      </div>
+
+      <div class="modal-footer justify-end">
+        <button id="btn-cancel-auth" class="btn-secondary">Cancelar</button>
+      </div>
+    </div>
+  `;
 
   document.body.appendChild(modal);
-
-  // Fechamentos
-  const closeBtn = document.getElementById('btn-close-auth-modal');
-  const closeSecBtn = document.getElementById('btn-close-auth-btn');
   const closeModal = () => modal.remove();
-  if (closeBtn) closeBtn.onclick = closeModal;
-  if (closeSecBtn) closeSecBtn.onclick = closeModal;
+  document.getElementById('btn-close-auth-modal')?.addEventListener('click', closeModal);
+  document.getElementById('btn-cancel-auth')?.addEventListener('click', closeModal);
   modal.onclick = (e) => { if (e.target === modal) closeModal(); };
 
-  // Logout
-  const logoutBtn = document.getElementById('btn-logout');
-  if (logoutBtn) {
-    logoutBtn.onclick = () => {
-      localStorage.removeItem(USER_SESSION_KEY);
-      showToast('Sessão encerrada com sucesso.');
-      updateAuthHeaderBtn();
-      closeModal();
-    };
-  }
-
-  // Alternador de Abas Entrar / Cadastrar
-  let isRegisterMode = false;
+  let isRegister = false;
   const tabLogin = document.getElementById('tab-login');
   const tabRegister = document.getElementById('tab-register');
-  const confirmGroup = document.getElementById('auth-confirm-group');
-  const submitBtn = document.getElementById('auth-submit-btn');
+  const fieldNameGroup = document.getElementById('field-name-group');
+  const authTitle = document.getElementById('auth-modal-title');
+  const submitBtn = document.getElementById('auth-submit-btn') as HTMLButtonElement;
+  const errorBox = document.getElementById('auth-error-box');
 
-  if (tabLogin && tabRegister && confirmGroup && submitBtn) {
-    tabLogin.onclick = () => {
-      isRegisterMode = false;
-      tabLogin.className = 'flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
-      tabRegister.className = 'flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
-      confirmGroup.classList.add('hidden');
-      submitBtn.textContent = 'Entrar na Conta';
-    };
+  const setTab = (register: boolean) => {
+    isRegister = register;
+    if (errorBox) errorBox.classList.add('hidden');
+    if (isRegister) {
+      tabRegister!.className = 'flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+      tabLogin!.className = 'flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
+      fieldNameGroup?.classList.remove('hidden');
+      if (authTitle) authTitle.textContent = 'Criar Conta no Anotador';
+      if (submitBtn) submitBtn.textContent = 'Cadastrar e Conectar';
+    } else {
+      tabLogin!.className = 'flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+      tabRegister!.className = 'flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
+      fieldNameGroup?.classList.add('hidden');
+      if (authTitle) authTitle.textContent = 'Entrar no Anotador';
+      if (submitBtn) submitBtn.textContent = 'Entrar';
+    }
+  };
 
-    tabRegister.onclick = () => {
-      isRegisterMode = true;
-      tabRegister.className = 'flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
-      tabLogin.className = 'flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
-      confirmGroup.classList.remove('hidden');
-      submitBtn.textContent = 'Criar Nova Conta';
-    };
-  }
+  tabLogin?.addEventListener('click', () => setTab(false));
+  tabRegister?.addEventListener('click', () => setTab(true));
 
-  // Submit do formulário
-  const authForm = document.getElementById('auth-form') as HTMLFormElement | null;
-  if (authForm) {
-    authForm.onsubmit = (e) => {
-      e.preventDefault();
-      const emailInput = document.getElementById('auth-email') as HTMLInputElement;
-      const passInput = document.getElementById('auth-password') as HTMLInputElement;
-      const passConfirm = document.getElementById('auth-password-confirm') as HTMLInputElement;
+  const authForm = document.getElementById('auth-form') as HTMLFormElement;
+  authForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (errorBox) errorBox.classList.add('hidden');
+    const email = (document.getElementById('auth-email') as HTMLInputElement)?.value.trim();
+    const password = (document.getElementById('auth-password') as HTMLInputElement)?.value;
+    const name = (document.getElementById('auth-name') as HTMLInputElement)?.value.trim() || 'Usuária';
 
-      const email = emailInput.value.trim().toLowerCase();
-      const password = passInput.value;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Conectando...';
+    }
 
-      if (isRegisterMode && password !== passConfirm.value) {
-        showToast('⚠️ As senhas não conferem!');
-        return;
-      }
-
-      const isOwner = email === 'carolaraujorocha@yahoo.com.br';
-      const name = isOwner ? 'Caroline' : email.split('@')[0];
-
-      const newSession: UserSession = {
-        email,
-        name,
-        isOwner
-      };
-
-      localStorage.setItem(USER_SESSION_KEY, JSON.stringify(newSession));
-      updateAuthHeaderBtn();
-      closeModal();
-
-      if (isOwner) {
-        showToast('👑 Bem-vinda, Caroline! Cota de 1 GB ativada.');
+    try {
+      let res;
+      if (isRegister) {
+        res = await api.register(name, email, password);
       } else {
-        showToast(`Bem-vindo(a), ${name}! Conta conectada.`);
+        res = await api.login(email, password);
       }
-    };
-  }
 
-  // Google Login mock
-  const googleBtn = document.getElementById('btn-google-auth');
-  if (googleBtn) {
-    googleBtn.onclick = () => {
-      const email = 'carolaraujorocha@yahoo.com.br';
-      const newSession: UserSession = {
-        email,
-        name: 'Caroline',
-        isOwner: true
-      };
-      localStorage.setItem(USER_SESSION_KEY, JSON.stringify(newSession));
-      updateAuthHeaderBtn();
+      api.setSession(res.token, res.user);
       closeModal();
-      showToast('👑 Conectada com Google! Cota de 1 GB ativada.');
-    };
-  }
+
+      // Carrega anotações do backend
+      try {
+        const cloudNotes = await api.listNotes();
+        notes = cloudNotes.length > 0 ? cloudNotes : getInitialNotes();
+      } catch {
+        notes = loadNotes();
+      }
+
+      currentNoteId = notes.length > 0 ? notes[0].id : null;
+      renderSidebar();
+      updateAuthHeaderBtn();
+      updateStorageMeter();
+      if (currentNoteId) selectNote(currentNoteId);
+      showToast(`Bem-vinda, ${res.user.name}!`);
+    } catch (err: any) {
+      if (errorBox) {
+        errorBox.textContent = err.message || 'Erro ao comunicar com o servidor NestJS';
+        errorBox.classList.remove('hidden');
+      }
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = isRegister ? 'Cadastrar e Conectar' : 'Entrar';
+      }
+    }
+  });
 }
 
 function bindEditorEvents(note: NoteItem) {
@@ -907,6 +935,15 @@ function bindEditorEvents(note: NoteItem) {
         saveNotes([...notes]);
       });
     }
+  }
+
+  // Botão de Login / Cadastro no Cabeçalho
+  const authHeaderBtn = document.getElementById('btn-auth-header');
+  if (authHeaderBtn) {
+    authHeaderBtn.onclick = (e) => {
+      e.preventDefault();
+      openAuthModal();
+    };
   }
 
   // Ações do Cabeçalho: Compartilhar, Exportar TXT, PDF, Excluir
@@ -1146,67 +1183,158 @@ function bindTableActionButtons(note: NoteItem) {
 function bindPendriveActions(note: NoteItem) {
   const dropzone = document.getElementById('pendrive-dropzone');
   const fileInput = document.getElementById('pendrive-file-input') as HTMLInputElement;
+  const selectBtn = document.getElementById('btn-select-files');
 
-  if (dropzone && fileInput) {
-    dropzone.addEventListener('click', () => fileInput.click());
-
-    dropzone.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      dropzone.classList.add('dragover');
-    });
-
-    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
-
-    dropzone.addEventListener('drop', (e) => {
-      e.preventDefault();
-      dropzone.classList.remove('dragover');
-      if (e.dataTransfer && e.dataTransfer.files) {
-        handleFiles(e.dataTransfer.files, note);
-      }
-    });
-
-    fileInput.addEventListener('change', () => {
-      if (fileInput.files) {
+  if (fileInput) {
+    fileInput.onchange = () => {
+      if (fileInput.files && fileInput.files.length > 0) {
         handleFiles(fileInput.files, note);
         fileInput.value = '';
       }
-    });
+    };
   }
 
-  // Botões de download de anexo
-  document.querySelectorAll('.btn-download-att').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      const id = (e.currentTarget as HTMLElement).getAttribute('data-id');
-      const att = note.attachments.find(a => a.id === id);
-      if (att) {
-        const link = document.createElement('a');
-        link.href = att.dataUrl;
-        link.download = att.name;
-        link.click();
-        showToast(`Baixando ${att.name}...`);
+  if (selectBtn && fileInput) {
+    selectBtn.onclick = (e) => {
+      e.stopPropagation();
+      fileInput.click();
+    };
+  }
+
+  if (dropzone && fileInput) {
+    dropzone.onclick = (e) => {
+      if (e.target !== fileInput) {
+        fileInput.click();
+      }
+    };
+
+    dropzone.ondragover = (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    };
+    dropzone.ondragleave = () => dropzone.classList.remove('dragover');
+    dropzone.ondrop = (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+        handleFiles(e.dataTransfer.files, note);
+      }
+    };
+  }
+
+  // Botões de download do anexo
+  document.querySelectorAll('.btn-dl-att').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const attId = (btn as HTMLElement).getAttribute('data-id');
+      const att = note.attachments.find(a => a.id === attId);
+      if (!att) return;
+
+      if (att.fileKey) {
+        showToast('Obtendo link de download...');
+        try {
+          const dlUrl = await api.getDownloadUrl(att.fileKey, att.name);
+          const a = document.createElement('a');
+          a.href = dlUrl;
+          a.target = '_blank';
+          a.download = att.name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        } catch (err: any) {
+          alert('Erro ao baixar do S3: ' + (err.message || 'Falha de rede'));
+        }
+      } else if (att.dataUrl) {
+        const a = document.createElement('a');
+        a.href = att.dataUrl;
+        a.download = att.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
       }
     });
   });
 
   // Botões de exclusão de anexo
   document.querySelectorAll('.btn-del-att').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      const id = (e.currentTarget as HTMLElement).getAttribute('data-id');
-      note.attachments = note.attachments.filter(a => a.id !== id);
-      saveNotes([...notes]);
-      renderEditor(note);
-      showToast('Arquivo removido do Pendrive');
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const attId = (btn as HTMLElement).getAttribute('data-id');
+      const att = note.attachments.find(a => a.id === attId);
+      if (!att) return;
+
+      if (confirm(`Excluir o arquivo "${att.name}" do pendrive?`)) {
+        if (att.fileKey && api.isLoggedIn()) {
+          try {
+            await api.deleteFile(att.fileKey, att.size);
+            showToast('Arquivo excluído');
+          } catch (err) {
+            console.warn('Erro ao deletar do S3:', err);
+          }
+        }
+        note.attachments = note.attachments.filter(a => a.id !== attId);
+        saveNotes([...notes]);
+        renderEditor(note);
+        showToast(`Arquivo "${att.name}" excluído`);
+      }
     });
   });
 }
 
-function handleFiles(fileList: FileList, note: NoteItem) {
+async function handleFiles(fileList: FileList, note: NoteItem) {
+  const session = api.getUserSession();
+  const isLoggedIn = api.isLoggedIn() && session;
+
+  if (isLoggedIn) {
+    const quota = session.quotaBytes || (session.isOwner ? 1024 * 1024 * 1024 : 10 * 1024 * 1024);
+    let addedBytes = 0;
+    for (let i = 0; i < fileList.length; i++) addedBytes += fileList[i].size;
+
+    let currentUsed = 0;
+    notes.forEach(n => (n.attachments || []).forEach(a => currentUsed += (a.size || 0)));
+
+    if (currentUsed + addedBytes > quota) {
+      const quotaMb = Math.round(quota / (1024 * 1024));
+      alert(`Limite do Pendrive atingido (${quotaMb} MB). Exclua arquivos para liberar espaço.`);
+      return;
+    }
+
+    showToast(`Iniciando upload de ${fileList.length} arquivo(s) para o S3...`);
+
+    for (let i = 0; i < fileList.length; i++) {
+      const file = fileList[i];
+      try {
+        const up = await api.getUploadUrl(file.name, file.type || 'application/octet-stream', file.size);
+        await api.uploadToS3(up.uploadUrl, file);
+        await api.confirmUpload(up.fileKey, file.size);
+
+        const now = Date.now();
+        const att: AttachmentItem = {
+          id: up.fileKey,
+          name: file.name,
+          size: file.size,
+          type: file.type || 'application/octet-stream',
+          fileKey: up.fileKey,
+          createdAt: now,
+          expiresAt: now + (30 * 24 * 60 * 60 * 1000),
+        };
+        note.attachments.push(att);
+        showToast(`✓ ${file.name} enviado!`);
+      } catch (err: any) {
+        console.error('Falha no upload do arquivo:', err);
+        alert(`Erro ao enviar ${file.name}: ${err.message || 'Falha no S3'}`);
+      }
+    }
+
+    saveNotes([...notes]);
+    renderEditor(note);
+    return;
+  }
+
+  // MODO VISITANTE (localStorage)
   const currentTotal = calculateTotalBytes();
   let addedBytes = 0;
-
-  for (let i = 0; i < fileList.length; i++) {
-    addedBytes += fileList[i].size;
-  }
+  for (let i = 0; i < fileList.length; i++) addedBytes += fileList[i].size;
 
   if (currentTotal + addedBytes > MAX_VISITOR_BYTES) {
     alert(`Limite de 10 MB excedido no modo visitante! Para armazenar até 1 GB e guardar na nuvem AWS, faça login na sua conta.`);
@@ -1223,42 +1351,42 @@ function handleFiles(fileList: FileList, note: NoteItem) {
         type: file.type || 'application/octet-stream',
         dataUrl: reader.result as string,
         createdAt: Date.now(),
-        expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+        expiresAt: Date.now() + (30 * 24 * 60 * 60 * 1000)
       };
       note.attachments.push(att);
-      note.updatedAt = Date.now();
       saveNotes([...notes]);
       renderEditor(note);
-      showToast(`Arquivo "${file.name}" anexado ao Pendrive!`);
+      showToast(`Arquivo "${file.name}" anexado localmente`);
     };
     reader.readAsDataURL(file);
   });
 }
-
 // ==========================================
 // EXPORTAÇÃO E COMPARTILHAMENTO
 // ==========================================
 function exportNoteAsTxt(note: NoteItem) {
-  const plainText = note.format === 'rich' 
-    ? note.content.replace(/<[^>]*>?/gm, '') 
-    : note.content;
+  let text = `${note.title}\n==============================\n\n`;
+  if (note.format === 'rich') {
+    const temp = document.createElement('div');
+    temp.innerHTML = note.content;
+    text += temp.innerText || temp.textContent || '';
+  } else {
+    text += note.content;
+  }
 
-  const blob = new Blob([plainText], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
   const a = document.createElement('a');
-  a.href = url;
-  a.download = `${note.title || 'anotacao'}.txt`;
+  a.href = URL.createObjectURL(blob);
+  a.download = `${note.title.toLowerCase().replace(/[^a-z0-9]/g, '_')}.txt`;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
-  showToast('Download do arquivo TXT iniciado!');
+  a.remove();
+  showToast('Download do arquivo TXT iniciado');
 }
 
-function openShareModal(note: NoteItem) {
+async function openShareModal(note: NoteItem) {
   const modalOverlay = document.createElement('div');
   modalOverlay.className = 'modal-overlay';
-  const shareToken = Math.random().toString(36).substring(2, 10);
-  const fakeUrl = `${window.location.origin}/share/${shareToken}`;
-
   modalOverlay.innerHTML = `
     <div class="modal-card">
       <div class="modal-header">
@@ -1266,61 +1394,183 @@ function openShareModal(note: NoteItem) {
           <svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
           </svg>
-          <span>Compartilhar Anotador</span>
+          <span>Compartilhar Anotação</span>
         </div>
-        <button id="modal-close-btn" class="btn-icon">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
+        <button id="modal-close-btn" class="btn-icon">✕</button>
       </div>
-
-      <div class="modal-body">
-        <p>Qualquer pessoa com este link poderá visualizar esta nota e baixar os arquivos anexados no Pendrive sem precisar fazer login.</p>
-        
-        <div class="p-3 rounded-xl border flex items-center justify-between gap-2" style="background-color: var(--bg-sidebar); border-color: var(--border-color)">
-          <input type="text" readonly value="${fakeUrl}" class="bg-transparent text-xs w-full outline-none font-mono text-emerald-400" />
-          <button id="btn-copy-link" class="btn-primary text-xs shrink-0 py-1.5 px-3">Copiar</button>
-        </div>
-
-        <div class="p-3 rounded-xl border text-xs flex items-center gap-2" style="background-color: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.3); color: #f59e0b;">
-          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-          </svg>
-          <span><strong>Regra de 24h:</strong> Este link é válido por exatamente 24 horas. Após esse período, ele se autodestrói. Se você excluir a nota, o link para de funcionar imediatamente.</span>
+      <div class="modal-body space-y-4" id="share-modal-body">
+        <div class="flex items-center justify-center p-6 text-slate-400">
+          <span class="text-sm">Gerando link seguro de 24 horas...</span>
         </div>
       </div>
-
       <div class="modal-footer">
-        <button id="modal-done-btn" class="btn-secondary">Concluído</button>
+        <button id="modal-done-btn" class="btn-secondary">Fechar</button>
       </div>
     </div>
   `;
 
   document.body.appendChild(modalOverlay);
-
   const close = () => modalOverlay.remove();
   document.getElementById('modal-close-btn')?.addEventListener('click', close);
   document.getElementById('modal-done-btn')?.addEventListener('click', close);
-  document.getElementById('btn-copy-link')?.addEventListener('click', () => {
-    navigator.clipboard.writeText(fakeUrl);
-    showToast('Link copiado para a área de transferência!');
-  });
-}
+  modalOverlay.onclick = (e) => { if (e.target === modalOverlay) close(); };
 
-function confirmDeleteNote(id: string) {
-  if (confirm('Tem certeza de que deseja excluir esta anotação e todos os seus arquivos do pendrive?')) {
-    notes = notes.filter(n => n.id !== id);
-    if (notes.length === 0) {
-      notes = getInitialNotes();
-    }
-    currentNoteId = notes[0].id;
-    saveNotes(notes);
-    selectNote(currentNoteId);
-    showToast('Anotação excluída');
+  const bodyEl = document.getElementById('share-modal-body');
+  if (!bodyEl) return;
+
+  if (!api.isLoggedIn()) {
+    bodyEl.innerHTML = `
+      <div class="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs leading-relaxed space-y-3">
+        <p>⚠️ <strong>Atenção:</strong> Você está no modo visitante. Para gerar links na nuvem da AWS válidos por 24h e permitir que outras pessoas baixem os arquivos, faça login na sua conta.</p>
+        <button id="btn-open-login-from-share" class="btn-primary w-full text-xs py-2">Fazer Login Agora</button>
+      </div>
+    `;
+    document.getElementById('btn-open-login-from-share')?.addEventListener('click', () => {
+      close();
+      openAuthModal();
+    });
+    return;
+  }
+
+  try {
+    const shareData = await api.createShareLink(note.id);
+    const fullUrl = `${window.location.origin}/?share=${shareData.token}`;
+
+    bodyEl.innerHTML = `
+      <p class="text-xs text-slate-300 leading-relaxed">
+        Qualquer pessoa com este link poderá visualizar esta anotação e baixar os arquivos anexados no Pendrive sem precisar fazer login.
+      </p>
+
+      <div class="space-y-1">
+        <label class="block text-xs font-medium text-slate-400">Link de Acesso (Válido por 24 horas)</label>
+        <div class="flex gap-2">
+          <input type="text" id="share-url-input" readonly value="${fullUrl}" class="flex-1 px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-700 text-xs font-mono text-emerald-400 focus:outline-none" />
+          <button id="modal-copy-btn" class="btn-primary flex items-center gap-1.5 text-xs px-3">
+            <span>Copiar</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl space-y-1">
+        <div class="flex items-center gap-1.5 text-amber-400 text-xs font-semibold">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          <span>Autodestruição em 24h</span>
+        </div>
+        <p class="text-[11px] text-slate-400 leading-relaxed">
+          Este link expira automaticamente em <strong>24 horas</strong>. Se você excluir esta anotação, o link é revogado na hora.
+        </p>
+      </div>
+    `;
+
+    const copyBtn = document.getElementById('modal-copy-btn');
+    const inputEl = document.getElementById('share-url-input') as HTMLInputElement;
+    copyBtn?.addEventListener('click', () => {
+      if (inputEl) {
+        inputEl.select();
+        navigator.clipboard.writeText(inputEl.value).then(() => {
+          showToast('Link de 24h copiado para a área de transferência!');
+          copyBtn.innerHTML = '<span>Copiado! ✓</span>';
+          setTimeout(() => {
+            copyBtn.innerHTML = '<span>Copiar</span>';
+          }, 2000);
+        });
+      }
+    });
+  } catch (err: any) {
+    bodyEl.innerHTML = `
+      <div class="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs">
+        Erro ao gerar link: ${err.message || 'Falha de comunicação com o backend NestJS'}
+      </div>
+    `;
   }
 }
 
+async function loadSharedNoteView(token: string) {
+  const appContainer = document.getElementById('app') || document.body;
+  appContainer.innerHTML = `
+    <div class="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-4">
+      <div class="max-w-2xl w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-6">
+        <div class="flex items-center justify-between pb-4 border-b border-slate-800">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+            <span class="font-bold text-lg text-emerald-400">Anotador</span>
+            <span class="text-xs px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Compartilhamento Seguro</span>
+          </div>
+          <button id="btn-back-home" class="btn-secondary text-xs">Ir para o Anotador Principal</button>
+        </div>
+
+        <div id="shared-content-area" class="space-y-4">
+          <p class="text-xs text-slate-400">Carregando anotação compartilhada...</p>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('btn-back-home')?.addEventListener('click', () => {
+    window.location.href = window.location.origin;
+  });
+
+  const area = document.getElementById('shared-content-area');
+  if (!area) return;
+
+  try {
+    const sharedNote = await api.getSharedNote(token);
+    const expDate = new Date(sharedNote.sharedExpiresAt).toLocaleString('pt-BR');
+
+    area.innerHTML = `
+      <div class="space-y-2">
+        <div class="flex items-center justify-between">
+          <h1 class="text-2xl font-bold text-white">${escapeHtml(sharedNote.title)}</h1>
+          <span class="text-[11px] text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-1 rounded-lg">
+            Expira em: ${expDate}
+          </span>
+        </div>
+        <p class="text-xs text-slate-400">Formato: ${sharedNote.format === 'rich' ? 'Texto Formatado' : 'Texto Simples (TXT)'}</p>
+      </div>
+
+      <div class="p-5 bg-slate-950 rounded-xl border border-slate-800/80 leading-relaxed min-h-[150px] text-slate-200">
+        ${sharedNote.format === 'rich' ? sharedNote.content : `<pre class="whitespace-pre-wrap font-mono text-sm">${escapeHtml(sharedNote.content)}</pre>`}
+      </div>
+
+      <div class="space-y-3 pt-4 border-t border-slate-800">
+        <h3 class="text-sm font-semibold text-emerald-400 flex items-center gap-2">
+          <span>📦 Arquivos do Pendrive (${(sharedNote.attachments || []).length})</span>
+        </h3>
+        ${(sharedNote.attachments || []).length === 0 ? `
+          <p class="text-xs text-slate-500">Nenhum anexo foi incluído nesta anotação.</p>
+        ` : `
+          <div class="space-y-2">
+            ${(sharedNote.attachments || []).map((att: any) => `
+              <div class="flex items-center justify-between p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <div class="flex items-center gap-2 text-xs">
+                  <span class="text-emerald-400 font-mono">📎</span>
+                  <span class="font-medium text-slate-200">${escapeHtml(att.name)}</span>
+                  <span class="text-slate-500">(${(att.size / 1024).toFixed(1)} KB)</span>
+                </div>
+                ${att.downloadUrl ? `
+                  <a href="${att.downloadUrl}" target="_blank" download="${escapeHtml(att.name)}" class="btn-primary text-xs px-3 py-1 flex items-center gap-1">
+                    Baixar Arquivo
+                  </a>
+                ` : `
+                  <span class="text-xs text-slate-500">Arquivo indisponível</span>
+                `}
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  } catch (err: any) {
+    area.innerHTML = `
+      <div class="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm space-y-2">
+        <p class="font-semibold">⚠️ Link não encontrado ou já expirado</p>
+        <p class="text-xs text-slate-300">Este link de compartilhamento pode ter ultrapassado o limite de 24 horas ou foi revogado porque a anotação original foi excluída.</p>
+      </div>
+    `;
+  }
+}
 // ==========================================
 // CRIAÇÃO DE NOVA NOTA (MODAL FORMATO)
 // ==========================================
@@ -1332,56 +1582,84 @@ function openNewNoteModal() {
       <div class="modal-header">
         <div class="modal-title">Nova Anotação</div>
         <button id="close-new-modal" class="btn-icon">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg class="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
           </svg>
         </button>
       </div>
       <div class="modal-body">
-        <p>Escolha o formato que melhor se adapta ao que você precisa escrever agora:</p>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-          <button id="create-rich-btn" class="p-4 rounded-xl border text-left cursor-pointer transition-all hover:border-emerald-400" style="background-color: var(--bg-sidebar); border-color: var(--border-color)">
-            <div class="font-bold text-sm text-emerald-400 flex items-center gap-2 mb-1">
-              <span>✍️ Texto Enriquecido</span>
-            </div>
-            <div class="text-xs" style="color: var(--text-muted)">
-              Barra de ferramentas completa, negrito, marca-texto, listas e tabelas.
-            </div>
+        <p class="text-xs text-slate-400 mb-4">Escolha o formato inicial da anotação:</p>
+        <div class="grid grid-cols-2 gap-3">
+          <button id="choose-rich" class="flex flex-col items-center gap-2 p-4 rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 hover:border-emerald-500/50 transition-all text-center group">
+            <span class="p-2.5 rounded-lg bg-emerald-500/10 text-emerald-400 group-hover:scale-110 transition-transform">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+              </svg>
+            </span>
+            <span class="font-semibold text-sm text-slate-200">Texto Formatado</span>
+            <span class="text-[11px] text-slate-400">Negrito, itálico, cores, tabelas e tópicos</span>
           </button>
 
-          <button id="create-txt-btn" class="p-4 rounded-xl border text-left cursor-pointer transition-all hover:border-amber-400" style="background-color: var(--bg-sidebar); border-color: var(--border-color)">
-            <div class="font-bold text-sm text-amber-400 flex items-center gap-2 mb-1">
-              <span>📄 Texto Simples (.TXT)</span>
-            </div>
-            <div class="text-xs" style="color: var(--text-muted)">
-              Formato puro, ideal para anotações rápidas de programação ou texto bruto.
-            </div>
+          <button id="choose-txt" class="flex flex-col items-center gap-2 p-4 rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 hover:border-emerald-500/50 transition-all text-center group">
+            <span class="p-2.5 rounded-lg bg-slate-700/50 text-slate-300 group-hover:scale-110 transition-transform">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+            </span>
+            <span class="font-semibold text-sm text-slate-200">Texto Simples (TXT)</span>
+            <span class="text-[11px] text-slate-400">Sem formatação, rápido e leve</span>
           </button>
         </div>
       </div>
     </div>
   `;
-
   document.body.appendChild(modal);
   const close = () => modal.remove();
 
   document.getElementById('close-new-modal')?.addEventListener('click', close);
-  document.getElementById('create-rich-btn')?.addEventListener('click', () => {
-    createNote('rich');
+  modal.onclick = (e) => { if (e.target === modal) close(); };
+
+  document.getElementById('choose-rich')?.addEventListener('click', async () => {
     close();
+    await createNote('rich');
   });
-  document.getElementById('create-txt-btn')?.addEventListener('click', () => {
-    createNote('txt');
+
+  document.getElementById('choose-txt')?.addEventListener('click', async () => {
     close();
+    await createNote('txt');
   });
 }
 
-function createNote(format: NoteFormat) {
+async function createNote(format: NoteFormat) {
+  const title = format === 'rich' ? 'Nova Anotação Formatada' : 'Nova Anotação TXT';
+  const content = format === 'rich' ? '<p></p>' : '';
+
+  if (api.isLoggedIn()) {
+    try {
+      showToast('Criando anotação...');
+      const created = await api.createNote({
+        title,
+        content,
+        format,
+        attachments: []
+      });
+      notes.unshift(created);
+      currentNoteId = created.id;
+      renderSidebar();
+      selectNote(created.id);
+      showToast('Anotação salva');
+      return;
+    } catch (err: any) {
+      console.error('Falha ao criar anotação na AWS:', err);
+      showToast('Falha ao conectar. Salvando localmente.');
+    }
+  }
+
   const newNote: NoteItem = {
     id: 'nota-' + Date.now().toString(36),
-    title: format === 'rich' ? 'Nova Anotação Formatada' : 'Nova Anotação TXT',
-    format: format,
-    content: format === 'rich' ? '<p></p>' : '',
+    title,
+    format,
+    content,
     updatedAt: Date.now(),
     attachments: []
   };
@@ -1391,6 +1669,30 @@ function createNote(format: NoteFormat) {
   showToast('Nova anotação criada!');
 }
 
+async function confirmDeleteNote(id: string) {
+  if (!confirm('Tem certeza de que deseja excluir esta anotação e todos os seus arquivos do pendrive?')) {
+    return;
+  }
+
+  if (api.isLoggedIn()) {
+    try {
+      await api.deleteNote(id);
+      showToast('Anotação excluída');
+    } catch (err: any) {
+      console.error('Erro ao deletar da AWS:', err);
+      showToast('Erro ao excluir: ' + (err.message || 'Falha de rede'));
+    }
+  }
+
+  notes = notes.filter(n => n.id !== id);
+  if (notes.length === 0) {
+    notes = getInitialNotes();
+  }
+  currentNoteId = notes[0].id;
+  saveNotes(notes);
+  selectNote(currentNoteId);
+  showToast('Anotação excluída');
+}
 // ==========================================
 // MOBILE DRAWER
 // ==========================================
@@ -1424,9 +1726,32 @@ function escapeHtml(text: string): string {
 // ==========================================
 // INICIALIZAÇÃO DA APLICAÇÃO
 // ==========================================
-function initApp() {
+async function initApp() {
   initTheme();
-  notes = loadNotes();
+
+  // Verifica se é link de compartilhamento público de 24h
+  const urlParams = new URLSearchParams(window.location.search);
+  const shareToken = urlParams.get('share');
+  if (shareToken) {
+    await loadSharedNoteView(shareToken);
+    return;
+  }
+
+  // Se o usuário estiver autenticado, tenta carregar as notas da AWS
+  if (api.isLoggedIn()) {
+    try {
+      showToast('Sincronizando anotações...');
+      const cloudNotes = await api.listNotes();
+      notes = cloudNotes.length > 0 ? cloudNotes : getInitialNotes();
+    } catch (err) {
+      console.warn('Erro ao buscar notas da nuvem:', err);
+      showToast('Usando anotações locais offline');
+      notes = loadNotes();
+    }
+  } else {
+    notes = loadNotes();
+  }
+
   currentNoteId = notes.length > 0 ? notes[0].id : null;
 
   // Busca na sidebar
@@ -1446,13 +1771,25 @@ function initApp() {
   // Fechar sidebar mobile ao clicar no backdrop
   document.getElementById('sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
 
+  // Delegação global para garantir que o botão Entrar / Cadastrar sempre abra o modal
+  document.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    const authBtn = target.closest('#btn-auth-header') || target.closest('.btn-auth');
+    if (authBtn) {
+      e.preventDefault();
+      openAuthModal();
+    }
+  });
+
   // Render inicial
   renderSidebar();
   updateAuthHeaderBtn();
   updateStorageMeter();
+
   if (currentNoteId) {
     selectNote(currentNoteId);
   }
 }
 
-document.addEventListener('DOMContentLoaded', initApp);
+// Inicia aplicação
+initApp();
