@@ -1,3 +1,4 @@
+import './pwa';
 import './styles/global.css';
 import './styles/sidebar.css';
 import './styles/editor.css';
