@@ -66,25 +66,44 @@ export const api = {
       headers['Content-Type'] = 'application/json';
     }
 
-    const res = await fetch(`${API_BASE}${endpoint}`, {
-      ...options,
-      headers,
-    });
+    // ANOTADOR-TEMPO-LIMITE: cancela o pedido se o servidor não responder em 20s
+    const TIMEOUT_MS = 20000;
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, TIMEOUT_MS);
 
-    if (!res.ok) {
-      let errorMsg = `Erro na requisição (${res.status})`;
-      try {
-        const data = await res.json();
-        if (data && data.message) {
-          errorMsg = Array.isArray(data.message) ? data.message.join(', ') : data.message;
+    try {
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        ...options,
+        headers,
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        let errorMsg = `Erro na requisição (${res.status})`;
+        try {
+          const data = await res.json();
+          if (data && data.message) {
+            errorMsg = Array.isArray(data.message) ? data.message.join(', ') : data.message;
+          }
+        } catch {
+          // fallback
         }
-      } catch {
-        // fallback
+        throw new Error(errorMsg);
       }
-      throw new Error(errorMsg);
-    }
 
-    return res.json() as Promise<T>;
+      return (await res.json()) as T;
+    } catch (err: any) {
+      if (timedOut || err?.name === 'AbortError') {
+        throw new Error('Tempo esgotado: o servidor não respondeu em 20 segundos.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   // Auth
