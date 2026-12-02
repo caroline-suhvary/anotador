@@ -86,23 +86,373 @@ function getInitialNotes(): NoteItem[] {
 // ==========================================
 // PERSISTÊNCIA & STORAGE LOCAL
 // ==========================================
-let syncTimer: any = null;
+// ANOTADOR-SALVAMENTO: salvamento confiável (cópia local + nuvem com novas tentativas)
+const CURRENT_NOTE_KEY = 'anotador_current_note';
+const SCROLL_KEY = 'anotador_scroll_positions';
+const CLOUD_BACKUP_PREFIX = 'anotador_cloud_backup_v1';
 
-function syncCurrentNoteToCloud(note: NoteItem) {
+type SaveState = 'saved' | 'pending' | 'saving' | 'error' | 'local';
+
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let saveInFlight = false;
+let saveState: SaveState = 'saved';
+let retryAttempt = 0;
+let authExpired = false;
+let errorToastShown = false;
+// id -> updatedAt da última versão confirmada na nuvem
+const syncedVersion = new Map<string, number>();
+// ids que existem no DynamoDB
+const cloudIds = new Set<string>();
+// ids com alterações ainda não confirmadas na nuvem
+const dirtyIds = new Set<string>();
+
+function backupKey(): string {
+  const s = api.getUserSession();
+  return `${CLOUD_BACKUP_PREFIX}_${s?.id || s?.email || 'anon'}`;
+}
+
+function writeCloudBackup() {
   if (!api.isLoggedIn()) return;
-  clearTimeout(syncTimer);
-  syncTimer = setTimeout(async () => {
+  try {
+    localStorage.setItem(backupKey(), JSON.stringify({ notes, dirty: [...dirtyIds], savedAt: Date.now() }));
+  } catch (e) {
+    console.warn('Não foi possível gravar a cópia local:', e);
+  }
+}
+
+function readCloudBackup(): { notes: NoteItem[]; dirty: string[] } | null {
+  try {
+    const raw = localStorage.getItem(backupKey());
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.notes)) return null;
+    return { notes: parsed.notes, dirty: Array.isArray(parsed.dirty) ? parsed.dirty : [] };
+  } catch {
+    return null;
+  }
+}
+
+function clearCloudBackup() {
+  try { localStorage.removeItem(backupKey()); } catch { /* ignora */ }
+}
+
+function markSynced(note: NoteItem) {
+  syncedVersion.set(note.id, note.updatedAt);
+  cloudIds.add(note.id);
+}
+
+function resetSyncState() {
+  if (syncTimer) clearTimeout(syncTimer);
+  syncTimer = null;
+  syncedVersion.clear();
+  cloudIds.clear();
+  dirtyIds.clear();
+  retryAttempt = 0;
+  authExpired = false;
+  errorToastShown = false;
+}
+
+// Recebe as notas da nuvem e junta com alterações deste aparelho que ainda não subiram
+function prepareCloudNotes(cloudNotes: NoteItem[]): NoteItem[] {
+  resetSyncState();
+  cloudNotes.forEach(markSynced);
+  const result: NoteItem[] = [...cloudNotes];
+
+  const backup = readCloudBackup();
+  if (backup) {
+    backup.dirty.forEach((id) => {
+      const local = backup.notes.find((n) => n.id === id);
+      if (!local) return;
+      const idx = result.findIndex((n) => n.id === id);
+      if (idx >= 0) {
+        const cloud = result[idx];
+        if ((cloud.updatedAt || 0) > (local.updatedAt || 0) + 60000) {
+          // Foi editada em outro aparelho depois: guarda a versão deste aparelho como cópia
+          const copy: NoteItem = {
+            ...local,
+            id: 'nota-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+            title: `${local.title || 'Sem título'} (cópia deste aparelho)`,
+          };
+          result.push(copy);
+          dirtyIds.add(copy.id);
+        } else {
+          result[idx] = local;
+          dirtyIds.add(id);
+        }
+      } else {
+        // Nunca chegou na nuvem (ou foi criada sem conexão): sobe como nova
+        result.push(local);
+        dirtyIds.add(id);
+      }
+    });
+  }
+
+  if (result.length === 0) {
+    const seeds = getInitialNotes();
+    seeds.forEach((n) => syncedVersion.set(n.id, n.updatedAt)); // só sobe se for editada
+    result.push(...seeds);
+  }
+
+  notes = result;
+  writeCloudBackup();
+  if (dirtyIds.size > 0) {
+    scheduleCloudSave(800);
+    setTimeout(() => showToast('Recuperei alterações que ainda não tinham ido para a nuvem. Enviando...'), 900);
+  }
+  return result;
+}
+
+function isAuthError(err: any): boolean {
+  const msg = String(err?.message || '');
+  return /401|unauthori[sz]ed|jwt|token/i.test(msg);
+}
+
+function scheduleCloudSave(delay: number = 1200) {
+  if (!api.isLoggedIn() || authExpired) return;
+  if (syncTimer) clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => { void flushCloudSave(); }, delay);
+}
+
+async function flushCloudSave(): Promise<boolean> {
+  if (!api.isLoggedIn()) {
+    setSaveState('local');
+    return true;
+  }
+  if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+  if (saveInFlight) {
+    scheduleCloudSave(500);
+    return false;
+  }
+  if (dirtyIds.size === 0) {
+    if (saveState !== 'error' || !authExpired) setSaveState('saved');
+    return true;
+  }
+
+  saveInFlight = true;
+  setSaveState('saving');
+  let ok = true;
+  let lastError: any = null;
+
+  for (const id of [...dirtyIds]) {
+    const note = notes.find((n) => n.id === id);
+    if (!note) { dirtyIds.delete(id); continue; }
+    const savedAt = note.updatedAt;
+    const payload = {
+      title: note.title,
+      content: note.content,
+      format: note.format,
+      attachments: note.attachments,
+    };
     try {
-      await api.updateNote(note.id, {
-        title: note.title,
-        content: note.content,
-        format: note.format,
-        attachments: note.attachments,
-      });
-    } catch (err) {
-      console.error('Erro ao salvar no DynamoDB:', err);
+      if (cloudIds.has(id)) {
+        await api.updateNote(id, payload);
+        syncedVersion.set(id, savedAt);
+        if (note.updatedAt === savedAt) dirtyIds.delete(id);
+      } else {
+        const created = await api.createNote(payload);
+        dirtyIds.delete(id);
+        syncedVersion.delete(id);
+        note.id = created.id;
+        cloudIds.add(created.id);
+        syncedVersion.set(created.id, savedAt);
+        if (note.updatedAt !== savedAt) dirtyIds.add(created.id);
+        if (currentNoteId === id) {
+          currentNoteId = created.id;
+          rememberCurrentNote(created.id);
+        }
+      }
+    } catch (err: any) {
+      ok = false;
+      lastError = err;
+      if (isAuthError(err)) { authExpired = true; break; }
     }
-  }, 400);
+  }
+
+  saveInFlight = false;
+  writeCloudBackup();
+  renderSidebar();
+
+  if (!ok) {
+    setSaveState('error');
+    if (authExpired) {
+      showToast('Sua sessão expirou. Entre de novo para enviar as alterações (elas estão guardadas neste aparelho).');
+    } else {
+      if (!errorToastShown) {
+        showToast('Não consegui salvar na nuvem. O texto está guardado neste aparelho e vou tentar de novo.');
+        errorToastShown = true;
+      }
+      const delay = Math.min(30000, 3000 * Math.pow(2, retryAttempt));
+      retryAttempt++;
+      scheduleCloudSave(delay);
+    }
+    console.error('Erro ao salvar na nuvem:', lastError);
+    return false;
+  }
+
+  retryAttempt = 0;
+  errorToastShown = false;
+  if (dirtyIds.size > 0) {
+    setSaveState('pending');
+    scheduleCloudSave(400);
+    return false;
+  }
+  setSaveState('saved');
+  return true;
+}
+
+function setSaveState(state: SaveState) {
+  saveState = state;
+  updateSaveIndicator();
+}
+
+function updateSaveIndicator() {
+  const btn = document.getElementById('btn-save-note');
+  const label = document.getElementById('save-status-label');
+  if (!btn || !label) return;
+
+  let state: SaveState = saveState;
+  if (!api.isLoggedIn()) state = 'local';
+  else if (state === 'saved' && dirtyIds.size > 0) state = 'pending';
+
+  const texts: Record<SaveState, [string, string]> = {
+    saved: ['Salvo', 'Tudo salvo na nuvem. Clique para salvar de novo (Ctrl+S).'],
+    pending: ['Salvar', 'Há alterações ainda não enviadas. Clique para salvar agora (Ctrl+S).'],
+    saving: ['Salvando...', 'Enviando para a nuvem...'],
+    error: ['Não salvo', authExpired
+      ? 'Sua sessão expirou. Entre de novo: as alterações estão guardadas neste aparelho.'
+      : 'Falha ao enviar. O texto está guardado neste aparelho. Clique para tentar agora.'],
+    local: ['Salvo', 'Salvo neste navegador. Para guardar na nuvem e abrir em outros aparelhos, entre na sua conta.'],
+  };
+  btn.setAttribute('data-state', state);
+  label.textContent = texts[state][0];
+  btn.setAttribute('title', texts[state][1]);
+}
+
+async function saveNow() {
+  if (!api.isLoggedIn()) {
+    saveNotes([...notes]);
+    showToast('Anotação salva neste navegador.');
+    return;
+  }
+  if (authExpired) {
+    openAuthModal();
+    return;
+  }
+  // garante que o que está na tela entrou no estado
+  notes.forEach((n) => {
+    if (syncedVersion.get(n.id) !== n.updatedAt) dirtyIds.add(n.id);
+  });
+  writeCloudBackup();
+  if (dirtyIds.size === 0) {
+    setSaveState('saved');
+    showToast('Tudo salvo na nuvem.');
+    return;
+  }
+  retryAttempt = 0;
+  const ok = await flushCloudSave();
+  if (ok) showToast('Anotação salva na nuvem.');
+}
+
+function rememberCurrentNote(id: string | null) {
+  try {
+    if (id) localStorage.setItem(CURRENT_NOTE_KEY, id);
+  } catch { /* ignora */ }
+}
+
+function sortedNotes(): NoteItem[] {
+  return [...notes].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+function pickInitialNoteId(): string | null {
+  try {
+    const saved = localStorage.getItem(CURRENT_NOTE_KEY);
+    if (saved && notes.some((n) => n.id === saved)) return saved;
+  } catch { /* ignora */ }
+  const sorted = sortedNotes();
+  return sorted.length > 0 ? sorted[0].id : null;
+}
+
+function currentSearchQuery(): string {
+  const input = document.getElementById('search-notes-input') as HTMLInputElement | null;
+  return input ? input.value : '';
+}
+
+function formatEditedAt(ts: number): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const time = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (ts >= startToday) return `Hoje, ${time}`;
+  if (ts >= startToday - 24 * 60 * 60 * 1000) return `Ontem, ${time}`;
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const date = d.toLocaleDateString('pt-BR', sameYear
+    ? { day: '2-digit', month: '2-digit' }
+    : { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return `${date}, ${time}`;
+}
+
+function readScrollPositions(): Record<string, number> {
+  try { return JSON.parse(localStorage.getItem(SCROLL_KEY) || '{}') || {}; } catch { return {}; }
+}
+
+function afterEditorRender(note: NoteItem, keepScroll: number | null) {
+  const container = document.getElementById('editor-view');
+  if (container) container.dataset.noteId = note.id;
+  const area = document.querySelector('.editor-scroll-area') as HTMLElement | null;
+  if (area) {
+    const target = keepScroll !== null ? keepScroll : (readScrollPositions()[note.id] || 0);
+    requestAnimationFrame(() => { area.scrollTop = target; });
+    let t: ReturnType<typeof setTimeout> | null = null;
+    area.addEventListener('scroll', () => {
+      if (t) clearTimeout(t);
+      t = setTimeout(() => {
+        const all = readScrollPositions();
+        all[note.id] = area.scrollTop;
+        try { localStorage.setItem(SCROLL_KEY, JSON.stringify(all)); } catch { /* ignora */ }
+      }, 300);
+    }, { passive: true });
+  }
+  updateSaveIndicator();
+}
+
+let saveGuardsInstalled = false;
+function installSaveGuards() {
+  if (saveGuardsInstalled) return;
+  saveGuardsInstalled = true;
+
+  // Ao minimizar o Chrome / trocar de aba: grava a cópia e tenta enviar na hora
+  document.addEventListener('visibilitychange', () => {
+    if (!api.isLoggedIn()) return;
+    if (document.visibilityState === 'hidden') {
+      writeCloudBackup();
+      if (dirtyIds.size > 0 && !authExpired) void flushCloudSave();
+    } else if (dirtyIds.size > 0 && !authExpired) {
+      void flushCloudSave();
+    }
+  });
+  window.addEventListener('pagehide', () => writeCloudBackup());
+  window.addEventListener('online', () => {
+    if (dirtyIds.size > 0 && !authExpired) { retryAttempt = 0; void flushCloudSave(); }
+  });
+  window.addEventListener('beforeunload', (e) => {
+    writeCloudBackup();
+    if (api.isLoggedIn() && dirtyIds.size > 0) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+  // Ctrl+S / Cmd+S
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void saveNow();
+    }
+  });
+  // Rede de segurança: a cada 20s envia o que estiver pendente
+  setInterval(() => {
+    if (api.isLoggedIn() && dirtyIds.size > 0 && !saveInFlight && !authExpired) void flushCloudSave();
+  }, 20000);
 }
 
 function loadNotes(): NoteItem[] {
@@ -125,12 +475,20 @@ function saveNotes(updatedNotes: NoteItem[]) {
   if (!api.isLoggedIn()) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
+      setSaveState('local');
     } catch (e) {
       showToast('⚠️ Limite de armazenamento local atingido!');
+      setSaveState('error');
     }
-  } else if (currentNoteId) {
-    const current = notes.find((n) => n.id === currentNoteId);
-    if (current) syncCurrentNoteToCloud(current);
+  } else {
+    notes.forEach((n) => {
+      if (syncedVersion.get(n.id) !== n.updatedAt) dirtyIds.add(n.id);
+    });
+    writeCloudBackup(); // cópia instantânea neste aparelho
+    if (dirtyIds.size > 0) {
+      if (saveState !== 'saving') setSaveState(authExpired ? 'error' : 'pending');
+      scheduleCloudSave();
+    }
   }
   renderSidebar();
   updateAuthHeaderBtn();
@@ -205,11 +563,11 @@ function showToast(msg: string) {
 // ==========================================
 // RENDERIZAÇÃO DA SIDEBAR
 // ==========================================
-function renderSidebar(searchQuery: string = '') {
+function renderSidebar(searchQuery: string = currentSearchQuery()) {
   const listEl = document.getElementById('note-list');
   if (!listEl) return;
 
-  const filtered = notes.filter(n => {
+  const filtered = sortedNotes().filter(n => {
     const q = searchQuery.toLowerCase();
     return n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q);
   });
@@ -229,7 +587,7 @@ function renderSidebar(searchQuery: string = '') {
     item.className = `note-item ${note.id === currentNoteId ? 'active' : ''}`;
     
     const now = Date.now();
-    const dateFormatted = new Date(note.updatedAt).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
+    const dateFormatted = formatEditedAt(note.updatedAt);
     const hasAttachments = note.attachments && note.attachments.length > 0;
     
     // Calcula quantos dias faltam para o anexo mais próximo expirar
@@ -265,7 +623,7 @@ function renderSidebar(searchQuery: string = '') {
       ` : ''}
 
       <div class="note-item-footer">
-        <span>${dateFormatted}</span>
+        <span title="Última alteração">${dateFormatted}</span>
         <span class="${note.format === 'rich' ? 'badge-tag' : 'badge-tag-orange'}">
           ${note.format === 'rich' ? 'Formatado' : 'TXT'}
         </span>
@@ -333,6 +691,7 @@ function updateStorageMeter() {
 // ==========================================
 function selectNote(noteId: string) {
   currentNoteId = noteId;
+  rememberCurrentNote(noteId);
   const note = notes.find(n => n.id === noteId);
   if (!note) return;
 
@@ -344,6 +703,8 @@ function selectNote(noteId: string) {
 function renderEditor(note: NoteItem) {
   const container = document.getElementById('editor-view');
   if (!container) return;
+  const prevArea = document.querySelector('.editor-scroll-area') as HTMLElement | null;
+  const keepScroll = prevArea && container.dataset.noteId === note.id ? prevArea.scrollTop : null;
 
   container.innerHTML = `
     <!-- Header da Nota -->
@@ -370,6 +731,11 @@ function renderEditor(note: NoteItem) {
       </div>
 
       <div class="flex items-center gap-2">
+        <button id="btn-save-note" class="btn-save" data-state="saved" title="Salvar agora (Ctrl+S)">
+          <span class="save-dot"></span>
+          <span id="save-status-label">Salvo</span>
+        </button>
+
         <button id="btn-share" class="btn-secondary" title="Compartilhar link de 24h">
           <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
@@ -485,6 +851,7 @@ function renderEditor(note: NoteItem) {
   `;
 
   bindEditorEvents(note);
+  afterEditorRender(note, keepScroll);
 }
 
 // ==========================================
@@ -729,10 +1096,13 @@ function openAuthModal() {
     modal.onclick = (e) => { if (e.target === modal) closeModal(); };
 
     document.getElementById('btn-logout-account')?.addEventListener('click', () => {
+      if (dirtyIds.size > 0 && !confirm('Há alterações que ainda não foram para a nuvem. Se sair agora, elas serão perdidas. Sair mesmo assim?')) return;
+      clearCloudBackup();
+      resetSyncState();
       api.clearSession();
       closeModal();
       notes = loadNotes();
-      currentNoteId = notes.length > 0 ? notes[0].id : null;
+      currentNoteId = pickInitialNoteId();
       renderSidebar();
       updateAuthHeaderBtn();
       updateStorageMeter();
@@ -861,12 +1231,12 @@ function openAuthModal() {
       // Carrega anotações do backend
       try {
         const cloudNotes = await api.listNotes();
-        notes = cloudNotes.length > 0 ? cloudNotes : getInitialNotes();
+        notes = prepareCloudNotes(cloudNotes);
       } catch {
         notes = loadNotes();
       }
 
-      currentNoteId = notes.length > 0 ? notes[0].id : null;
+      currentNoteId = pickInitialNoteId();
       renderSidebar();
       updateAuthHeaderBtn();
       updateStorageMeter();
@@ -949,6 +1319,9 @@ function bindEditorEvents(note: NoteItem) {
   }
 
   // Ações do Cabeçalho: Compartilhar, Exportar TXT, PDF, Excluir
+  const btnSave = document.getElementById('btn-save-note');
+  if (btnSave) btnSave.addEventListener('click', () => { void saveNow(); });
+
   const btnShare = document.getElementById('btn-share');
   if (btnShare) btnShare.addEventListener('click', () => openShareModal(note));
 
@@ -1306,9 +1679,14 @@ async function handleFiles(fileList: FileList, note: NoteItem) {
     for (let i = 0; i < fileList.length; i++) {
       const file = fileList[i];
       try {
-        const up = await api.getUploadUrl(file.name, file.type || 'application/octet-stream', file.size);
-        await api.uploadToS3(up.uploadUrl, file);
-        await api.confirmUpload(up.fileKey, file.size);
+        // MULTIPART-ANOTADOR: envio em partes com progresso
+        let lastShown = -1;
+        const up = await api.uploadFile(file, (percent) => {
+          if (percent === 100 || percent - lastShown >= 5) {
+            lastShown = percent;
+            showToast(`Enviando ${file.name}: ${percent}%`);
+          }
+        });
 
         const now = Date.now();
         const att: AttachmentItem = {
@@ -1646,6 +2024,7 @@ async function createNote(format: NoteFormat) {
         attachments: []
       });
       notes.unshift(created);
+      markSynced(created);
       currentNoteId = created.id;
       renderSidebar();
       selectNote(created.id);
@@ -1676,7 +2055,7 @@ async function confirmDeleteNote(id: string) {
     return;
   }
 
-  if (api.isLoggedIn()) {
+  if (api.isLoggedIn() && cloudIds.has(id)) {
     try {
       await api.deleteNote(id);
       showToast('Anotação excluída');
@@ -1687,10 +2066,13 @@ async function confirmDeleteNote(id: string) {
   }
 
   notes = notes.filter(n => n.id !== id);
+  dirtyIds.delete(id);
+  syncedVersion.delete(id);
+  cloudIds.delete(id);
   if (notes.length === 0) {
     notes = getInitialNotes();
   }
-  currentNoteId = notes[0].id;
+  currentNoteId = sortedNotes()[0].id;
   saveNotes(notes);
   selectNote(currentNoteId);
   showToast('Anotação excluída');
@@ -1744,7 +2126,7 @@ async function initApp() {
     try {
       showToast('Sincronizando anotações...');
       const cloudNotes = await api.listNotes();
-      notes = cloudNotes.length > 0 ? cloudNotes : getInitialNotes();
+      notes = prepareCloudNotes(cloudNotes);
     } catch (err) {
       console.warn('Erro ao buscar notas da nuvem:', err);
       showToast('Usando anotações locais offline');
@@ -1754,7 +2136,7 @@ async function initApp() {
     notes = loadNotes();
   }
 
-  currentNoteId = notes.length > 0 ? notes[0].id : null;
+  currentNoteId = pickInitialNoteId();
 
   // Busca na sidebar
   const searchInput = document.getElementById('search-notes-input') as HTMLInputElement;
@@ -1782,6 +2164,8 @@ async function initApp() {
       openAuthModal();
     }
   });
+
+  installSaveGuards();
 
   // Render inicial
   renderSidebar();

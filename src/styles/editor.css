@@ -152,3 +152,73 @@
   background-color: var(--bg-hover);
   color: var(--accent-mint);
 }
+
+
+/* ANOTADOR-SALVAMENTO: barra de formatação fixa + botão Salvar */
+.editor-scroll-area {
+  padding-top: 0 !important;
+}
+.editor-scroll-area > :first-child {
+  margin-top: 1rem;
+}
+@media (min-width: 640px) {
+  .editor-scroll-area > :first-child { margin-top: 1.5rem; }
+}
+@media (min-width: 1024px) {
+  .editor-scroll-area > :first-child { margin-top: 2rem; }
+}
+.editor-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  box-shadow: 0 8px 14px -12px rgba(0, 0, 0, 0.7);
+}
+
+.btn-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.btn-save:hover {
+  background-color: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+.btn-save .save-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background-color: var(--accent-mint);
+  flex-shrink: 0;
+}
+.btn-save[data-state="pending"] {
+  border-color: var(--accent-mint);
+  color: var(--text-primary);
+}
+.btn-save[data-state="pending"] .save-dot,
+.btn-save[data-state="saving"] .save-dot {
+  background-color: #f59e0b;
+}
+.btn-save[data-state="saving"] .save-dot {
+  animation: anotador-save-pulse 0.9s ease-in-out infinite;
+}
+.btn-save[data-state="error"] {
+  border-color: var(--danger-red);
+  color: var(--danger-red);
+}
+.btn-save[data-state="error"] .save-dot {
+  background-color: var(--danger-red);
+}
+@keyframes anotador-save-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}

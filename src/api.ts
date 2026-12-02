@@ -185,6 +185,102 @@ export const api = {
     });
   },
 
+  // ===== MULTIPART-ANOTADOR: upload em partes =====
+  // Arquivos pequenos: envio simples. A partir de 8 MB: partes de 10 MB,
+  // 3 de cada vez, cada parte com URL própria e até 4 tentativas.
+  async uploadFile(file: File, onProgress?: (percent: number) => void): Promise<{ fileKey: string; sizeBytes: number }> {
+    const contentType = file.type || 'application/octet-stream';
+    const MULTIPART_THRESHOLD = 8 * 1024 * 1024;
+
+    if (file.size < MULTIPART_THRESHOLD) {
+      const up = await this.getUploadUrl(file.name, contentType, file.size);
+      await this.uploadToS3(up.uploadUrl, file);
+      await this.confirmUpload(up.fileKey, file.size);
+      if (onProgress) onProgress(100);
+      return { fileKey: up.fileKey, sizeBytes: file.size };
+    }
+
+    const start = await this.request<{ uploadId: string; fileKey: string; partSize: number; totalParts: number }>(
+      '/files/multipart/start',
+      {
+        method: 'POST',
+        body: JSON.stringify({ filename: file.name, contentType, sizeBytes: file.size }),
+      },
+    );
+
+    const pending: number[] = [];
+    for (let n = 1; n <= start.totalParts; n++) pending.push(n);
+    const done: { partNumber: number; etag: string }[] = [];
+    let sentBytes = 0;
+
+    const worker = async (): Promise<void> => {
+      while (pending.length > 0) {
+        const partNumber = pending.shift() as number;
+        const from = (partNumber - 1) * start.partSize;
+        const blob = file.slice(from, Math.min(from + start.partSize, file.size));
+        const etag = await this.uploadPartWithRetry(start.fileKey, start.uploadId, partNumber, blob);
+        done.push({ partNumber, etag });
+        sentBytes += blob.size;
+        if (onProgress) onProgress(Math.min(99, Math.round((sentBytes / file.size) * 100)));
+      }
+    };
+
+    try {
+      const workers: Promise<void>[] = [];
+      for (let w = 0; w < Math.min(3, start.totalParts); w++) workers.push(worker());
+      await Promise.all(workers);
+
+      const result = await this.request<{ fileKey: string; sizeBytes: number }>('/files/multipart/complete', {
+        method: 'POST',
+        body: JSON.stringify({
+          fileKey: start.fileKey,
+          uploadId: start.uploadId,
+          parts: done.sort((a, b) => a.partNumber - b.partNumber),
+          sizeBytes: file.size,
+        }),
+      });
+      if (onProgress) onProgress(100);
+      return { fileKey: result.fileKey, sizeBytes: result.sizeBytes };
+    } catch (err) {
+      pending.length = 0; // para os outros envios em andamento
+      try {
+        await this.request('/files/multipart/abort', {
+          method: 'POST',
+          body: JSON.stringify({ fileKey: start.fileKey, uploadId: start.uploadId }),
+        });
+      } catch {
+        // a regra de 1 dia do bucket limpa o que sobrar
+      }
+      throw err;
+    }
+  },
+
+  async uploadPartWithRetry(fileKey: string, uploadId: string, partNumber: number, blob: Blob, maxAttempts: number = 4): Promise<string> {
+    let lastError: Error = new Error(`Falha ao enviar a parte ${partNumber}`);
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        // URL nova a cada tentativa: nunca usa um link vencido
+        const { url } = await this.request<{ url: string }>('/files/multipart/part-url', {
+          method: 'POST',
+          body: JSON.stringify({ fileKey, uploadId, partNumber }),
+        });
+        const res = await fetch(url, { method: 'PUT', body: blob });
+        if (!res.ok) throw new Error(`Parte ${partNumber} recusada pelo S3 (${res.status})`);
+        const etag = res.headers.get('ETag');
+        if (!etag) {
+          throw new Error('O S3 não devolveu o ETag. Rode o script de multipart de novo para ajustar o CORS do bucket.');
+        }
+        return etag;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        if (attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (attempt - 1)));
+        }
+      }
+    }
+    throw lastError;
+  },
+
   async getDownloadUrl(fileKey: string, filename?: string): Promise<string> {
     const query = new URLSearchParams({ key: fileKey });
     if (filename) query.set('name', filename);
