@@ -222,3 +222,79 @@
   0%, 100% { opacity: 1; }
   50% { opacity: 0.25; }
 }
+
+/* FORMULAS-ANOTADOR: marca-texto colorido e fórmulas na tabela */
+.highlight-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+#tool-highlight {
+  flex-direction: column;
+  gap: 2px;
+}
+.highlight-swatch {
+  display: block;
+  width: 14px;
+  height: 4px;
+  border-radius: 2px;
+}
+.highlight-caret {
+  padding-left: 2px;
+  padding-right: 2px;
+}
+.highlight-palette {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-card);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.highlight-palette.hidden {
+  display: none;
+}
+.hl-color {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  cursor: pointer;
+}
+.hl-color:hover {
+  outline: 2px solid var(--accent-mint);
+  outline-offset: 1px;
+}
+.hl-none {
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+}
+.table-action-bar {
+  flex-wrap: wrap;
+}
+.table-cell-ref {
+  font-family: ui-monospace, monospace;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background-color: rgba(16, 185, 129, 0.15);
+  color: var(--accent-mint);
+}
+.table-cell-ref:empty {
+  display: none;
+}
+.table-formula-hint {
+  flex-basis: 100%;
+  font-size: 11px;
+  margin-top: 4px;
+  color: var(--text-secondary);
+}
+.editor-table td.formula-cell,
+.editor-table th.formula-cell {
+  color: var(--accent-mint);
+  font-variant-numeric: tabular-nums;
+}

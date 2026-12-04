@@ -6,6 +6,7 @@ import './styles/pendrive.css';
 import './styles/modal.css';
 import { NoteItem, AttachmentItem, NoteFormat } from './types';
 import { api } from './api';
+import { initTableTools, serializeRich } from './tableTools'; // FORMULAS-ANOTADOR
 
 // ==========================================
 // ESTADO GLOBAL DA APLICAÇÃO
@@ -819,6 +820,8 @@ function renderEditor(note: NoteItem) {
           <button id="tbl-add-col" class="table-action-btn">+ Coluna</button>
           <button id="tbl-del-col" class="table-action-btn">- Coluna</button>
           <button id="tbl-remove" class="table-action-btn text-red-400 hover:text-red-300">🗑️ Excluir Tabela</button>
+          <span id="tbl-cell-ref" class="table-cell-ref"></span>
+          <span class="table-formula-hint">Fórmulas: =SOMA(B2:B9) · =CONT(B2:B9) · =MÉDIA(B2:B9) · =B2-C2 · =B2*C2 · =B2/C2 — colunas A, B, C…; linha 1 é o cabeçalho.</span>
         </div>
       </div>
 
@@ -915,12 +918,35 @@ function renderRichToolbar(): string {
         </svg>
       </button>
 
-      <!-- Marca-texto (Highlight) com toggle On/Off -->
-      <button id="tool-highlight" class="btn-icon" title="Marca-texto (Alternar destaque)">
-        <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+      <!-- Tachado -->
+      <button id="tool-strike" class="btn-icon" title="Tachado (riscado)">
+        <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+          <path d="M10 19h4v-3h-4v3zM5 4v3h5v3h4V7h5V4H5zM3 14h18v-2H3v2z"/>
         </svg>
       </button>
+
+      <!-- Marca-texto com cores -->
+      <div class="highlight-group">
+        <button id="tool-highlight" class="btn-icon" title="Marca-texto (aplicar / remover)">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+          </svg>
+          <span id="highlight-swatch" class="highlight-swatch"></span>
+        </button>
+        <button id="tool-highlight-menu" class="btn-icon highlight-caret" title="Cor do marca-texto">
+          <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+          </svg>
+        </button>
+        <div id="highlight-palette" class="highlight-palette hidden">
+          <button class="hl-color" data-color="rgba(250, 204, 21, 0.45)" style="background:rgba(250, 204, 21, 0.75)" title="Amarelo"></button>
+          <button class="hl-color" data-color="rgba(16, 185, 129, 0.35)" style="background:rgba(16, 185, 129, 0.75)" title="Verde"></button>
+          <button class="hl-color" data-color="rgba(244, 114, 182, 0.45)" style="background:rgba(244, 114, 182, 0.75)" title="Rosa"></button>
+          <button class="hl-color" data-color="rgba(96, 165, 250, 0.45)" style="background:rgba(96, 165, 250, 0.75)" title="Azul"></button>
+          <button class="hl-color" data-color="rgba(251, 146, 60, 0.45)" style="background:rgba(251, 146, 60, 0.75)" title="Laranja"></button>
+          <button class="hl-color hl-none" data-color="none" title="Remover marca-texto">✕</button>
+        </div>
+      </div>
 
       <div class="toolbar-separator"></div>
 
@@ -1294,7 +1320,7 @@ function bindEditorEvents(note: NoteItem) {
     const richBody = document.getElementById('editor-body-rich');
     if (richBody) {
       richBody.addEventListener('input', () => {
-        note.content = richBody.innerHTML;
+        note.content = serializeRich(richBody);
         note.updatedAt = Date.now();
         saveNotes([...notes]);
       });
@@ -1315,6 +1341,14 @@ function bindEditorEvents(note: NoteItem) {
     }
 
     bindRichToolbarActions(note);
+    const rbTable = document.getElementById('editor-body-rich');
+    if (rbTable) {
+      initTableTools(rbTable, () => {
+        note.content = serializeRich(rbTable);
+        note.updatedAt = Date.now();
+        saveNotes([...notes]);
+      });
+    }
   } else {
     const txtBody = document.getElementById('editor-body-txt') as HTMLTextAreaElement;
     if (txtBody) {
@@ -1367,6 +1401,7 @@ function bindRichToolbarActions(note: NoteItem) {
     const richBody = document.getElementById('editor-body-rich');
     if (richBody) {
       note.content = richBody.innerHTML;
+      note.updatedAt = Date.now();
       saveNotes([...notes]);
       richBody.focus();
     }
@@ -1393,43 +1428,117 @@ function bindRichToolbarActions(note: NoteItem) {
   document.getElementById('tool-bold')?.addEventListener('click', () => exec('bold'));
   document.getElementById('tool-italic')?.addEventListener('click', () => exec('italic'));
   document.getElementById('tool-underline')?.addEventListener('click', () => exec('underline'));
+  document.getElementById('tool-strike')?.addEventListener('click', () => exec('strikeThrough'));
 
-  // MARCA-TEXTO TOGGLE (Ativa e Remove com facilidade)
-  document.getElementById('tool-highlight')?.addEventListener('click', () => {
-    const selection = window.getSelection();
-    if (!selection || selection.rangeCount === 0) return;
+  // MARCA-TEXTO COM CORES (FORMULAS-ANOTADOR)
+  const DEFAULT_HL = 'rgba(16, 185, 129, 0.35)';
+  let hlColor = localStorage.getItem('anotador_hl_color') || DEFAULT_HL;
+  const hlSwatch = document.getElementById('highlight-swatch');
+  if (hlSwatch) hlSwatch.style.background = hlColor;
+  const hlPalette = document.getElementById('highlight-palette');
+  const keepSelection = (el: Element | null) => el?.addEventListener('mousedown', (e) => e.preventDefault());
 
-    // Verifica se a seleção já possui marcação
-    const range = selection.getRangeAt(0);
-    const container = range.commonAncestorContainer;
-    const parentMark = container.nodeType === Node.ELEMENT_NODE 
-      ? (container as HTMLElement).closest('mark') 
-      : container.parentElement?.closest('mark');
-
-    if (parentMark) {
-      // Já está com marca-texto: remove desfazendo a tag
-      const text = document.createTextNode(parentMark.textContent || '');
-      parentMark.parentNode?.replaceChild(text, parentMark);
-      showToast('Marca-texto removido');
-    } else {
-      // Não está marcado: aplica <mark>
-      try {
-        const mark = document.createElement('mark');
-        mark.appendChild(range.extractContents());
-        range.insertNode(mark);
-        showToast('Destaque aplicado');
-      } catch {
-        // Fallback para hiliteColor
-        exec('hiliteColor', '#10b98155');
-      }
-    }
-
-    const richBody = document.getElementById('editor-body-rich');
-    if (richBody) {
-      note.content = richBody.innerHTML;
+  const saveRich = () => {
+    const rb = document.getElementById('editor-body-rich');
+    if (rb) {
+      note.content = rb.innerHTML;
+      note.updatedAt = Date.now();
       saveNotes([...notes]);
     }
+  };
+
+  const unwrapMark = (mark: Element) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    parent.removeChild(mark);
+  };
+
+  const applyHighlight = (color: string | null) => {
+    const rb = document.getElementById('editor-body-rich');
+    const selection = window.getSelection();
+    if (!rb || !selection || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    if (!rb.contains(range.commonAncestorContainer)) return;
+    const container = range.commonAncestorContainer;
+    const parentMark = (container.nodeType === Node.ELEMENT_NODE
+      ? (container as HTMLElement).closest('mark')
+      : container.parentElement?.closest('mark')) as HTMLElement | null;
+
+    if (color === null) {
+      if (parentMark) unwrapMark(parentMark);
+      else {
+        const frag = range.cloneContents();
+        if (frag.querySelector('mark')) {
+          rb.querySelectorAll('mark').forEach((m) => { if (selection.containsNode(m, true)) unwrapMark(m); });
+        }
+      }
+      showToast('Marca-texto removido');
+      saveRich();
+      return;
+    }
+
+    if (parentMark) {
+      const current = parentMark.getAttribute('data-color') || DEFAULT_HL;
+      if (current === color) {
+        unwrapMark(parentMark);
+        showToast('Marca-texto removido');
+      } else {
+        parentMark.setAttribute('data-color', color);
+        parentMark.style.backgroundColor = color;
+        showToast('Cor do marca-texto alterada');
+      }
+      saveRich();
+      return;
+    }
+
+    if (range.collapsed) {
+      showToast('Selecione um trecho do texto para marcar');
+      return;
+    }
+    const mark = document.createElement('mark');
+    mark.setAttribute('data-color', color);
+    mark.style.backgroundColor = color;
+    mark.appendChild(range.extractContents());
+    mark.querySelectorAll('mark').forEach(unwrapMark);
+    range.insertNode(mark);
+    showToast('Destaque aplicado');
+    saveRich();
+  };
+
+  const toolHighlight = document.getElementById('tool-highlight');
+  keepSelection(toolHighlight);
+  toolHighlight?.addEventListener('click', () => applyHighlight(hlColor));
+
+  const toolHlMenu = document.getElementById('tool-highlight-menu');
+  keepSelection(toolHlMenu);
+  toolHlMenu?.addEventListener('click', () => {
+    if (!hlPalette) return;
+    if (hlPalette.classList.contains('hidden')) {
+      const r = toolHlMenu.getBoundingClientRect();
+      hlPalette.style.top = `${r.bottom + 6}px`;
+      hlPalette.style.left = `${Math.max(8, Math.min(r.left - 60, window.innerWidth - 230))}px`;
+      hlPalette.classList.remove('hidden');
+    } else {
+      hlPalette.classList.add('hidden');
+    }
   });
+
+  hlPalette?.querySelectorAll('.hl-color').forEach((btn) => {
+    keepSelection(btn);
+    btn.addEventListener('click', () => {
+      const color = btn.getAttribute('data-color') || DEFAULT_HL;
+      hlPalette.classList.add('hidden');
+      if (color === 'none') { applyHighlight(null); return; }
+      hlColor = color;
+      try { localStorage.setItem('anotador_hl_color', color); } catch { /* ignora */ }
+      if (hlSwatch) hlSwatch.style.background = color;
+      applyHighlight(color);
+    });
+  });
+
+  document.getElementById('editor-body-rich')?.addEventListener('mousedown', () => hlPalette?.classList.add('hidden'));
+  window.addEventListener('scroll', () => hlPalette?.classList.add('hidden'), { passive: true, once: true });
 
   // Listas
   document.getElementById('tool-bullet-list')?.addEventListener('click', () => exec('insertUnorderedList'));
@@ -1489,7 +1598,8 @@ function bindTableActionButtons(note: NoteItem) {
   const saveContent = () => {
     const richBody = document.getElementById('editor-body-rich');
     if (richBody) {
-      note.content = richBody.innerHTML;
+      note.content = serializeRich(richBody);
+      note.updatedAt = Date.now();
       saveNotes([...notes]);
     }
   };
