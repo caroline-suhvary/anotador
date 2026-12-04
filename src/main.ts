@@ -301,6 +301,22 @@ async function flushCloudSave(): Promise<boolean> {
   return true;
 }
 
+// ANEXOS-NUVEM-ANOTADOR: espera a nuvem confirmar (até ~60s)
+async function waitForCloudSave(timeoutMs: number = 60000): Promise<boolean> {
+  if (!api.isLoggedIn()) return false;
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (authExpired) return false;
+    if (!saveInFlight) {
+      const ok = await flushCloudSave();
+      if (ok && dirtyIds.size === 0) return true;
+      if (saveState === 'error') return false;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
 function setSaveState(state: SaveState) {
   saveState = state;
   updateSaveIndicator();
@@ -322,7 +338,7 @@ function updateSaveIndicator() {
     error: ['Não salvo', authExpired
       ? 'Sua sessão expirou. Entre de novo: as alterações estão guardadas neste aparelho.'
       : 'Falha ao enviar. O texto está guardado neste aparelho. Clique para tentar agora.'],
-    local: ['Salvo', 'Salvo neste navegador. Para guardar na nuvem e abrir em outros aparelhos, entre na sua conta.'],
+    local: ['Só no navegador', 'Salvo apenas neste navegador. Para guardar na nuvem e abrir em outros aparelhos, entre na sua conta.'],
   };
   btn.setAttribute('data-state', state);
   label.textContent = texts[state][0];
@@ -1649,9 +1665,17 @@ function bindPendriveActions(note: NoteItem) {
           }
         }
         note.attachments = note.attachments.filter(a => a.id !== attId);
+        note.updatedAt = Date.now(); // ANEXOS-NUVEM-ANOTADOR
         saveNotes([...notes]);
         renderEditor(note);
-        showToast(`Arquivo "${att.name}" excluído`);
+        if (api.isLoggedIn()) {
+          const ok = await waitForCloudSave();
+          showToast(ok
+            ? `Arquivo "${att.name}" excluído e anotação salva na nuvem.`
+            : `Arquivo "${att.name}" excluído, mas a anotação ainda não foi salva na nuvem.`);
+        } else {
+          showToast(`Arquivo "${att.name}" excluído`);
+        }
       }
     });
   });
@@ -1676,6 +1700,7 @@ async function handleFiles(fileList: FileList, note: NoteItem) {
     }
 
     showToast(`Iniciando upload de ${fileList.length} arquivo(s) para o S3...`);
+    let uploadedCount = 0;
 
     for (let i = 0; i < fileList.length; i++) {
       const file = fileList[i];
@@ -1700,7 +1725,9 @@ async function handleFiles(fileList: FileList, note: NoteItem) {
           expiresAt: now + (30 * 24 * 60 * 60 * 1000),
         };
         note.attachments.push(att);
-        showToast(`✓ ${file.name} enviado!`);
+        note.updatedAt = Date.now(); // ANEXOS-NUVEM-ANOTADOR
+        uploadedCount++;
+        showToast(`${file.name} enviado. Registrando na anotação...`);
       } catch (err: any) {
         console.error('Falha no upload do arquivo:', err);
         alert(`Erro ao enviar ${file.name}: ${err.message || 'Falha no S3'}`);
@@ -1709,6 +1736,15 @@ async function handleFiles(fileList: FileList, note: NoteItem) {
 
     saveNotes([...notes]);
     renderEditor(note);
+    if (uploadedCount > 0) {
+      const ok = await waitForCloudSave();
+      if (ok) {
+        showToast(`✓ ${uploadedCount} arquivo(s) salvo(s) na nuvem.`);
+      } else {
+        alert('O arquivo foi enviado, mas a anotação ainda NÃO foi salva na nuvem. ' +
+          'Não feche a página: vou tentar de novo. Se o botão continuar em "Não salvo", clique nele.');
+      }
+    }
     return;
   }
 
